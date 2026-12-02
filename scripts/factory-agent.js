@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * factory-agent — fonts-packages 流水线的 Web 化执行端。
+ * factory-agent：fonts-packages 流水线的 Web 化执行端。
  *
  * 职责：
  *   1. scan：扫描 fonts//fonts-subset//dist//metadata + CDN HEAD，生成家族六阶段状态快照
@@ -160,7 +160,7 @@ function settleSubsetEvidence(families) {
 
 /**
  * CDN HEAD 检查 uploaded。
- * 对每个家族×字重检查 VERSIONS ∪ 本地已发现版本 的 result.css——
+ * 对每个家族×字重检查 VERSIONS ∪ 本地已发现版本的 result.css：
  * uploaded 的真源是 CDN 本身，不依赖本地 dist 是否还在
  * （dist 是可再生产物，清理后不应让已发布家族显示未上传）。
  */
@@ -266,7 +266,7 @@ async function scan({ skipHead = false, onlyNorms } = {}) {
   applyMapping(families, mapping);
 
   // meta-only 家族：font-mapping.json 有元数据但 fonts/ 无源文件
-  // （vault 已发布、包在 CDN、源文件不在本机）——只回传 meta，不占 weights
+  // （vault 已发布、包在 CDN、源文件不在本机），只回传 meta，不占 weights
   if (mapping && typeof mapping === 'object') {
     const covered = new Set(families.map((f) => f.norm));
     for (const [mk, mv] of Object.entries(mapping)) {

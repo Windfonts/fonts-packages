@@ -111,7 +111,7 @@ def main() -> None:
     c.commit()
     print("hcth organic")
 
-    # Hcwjt 无机体 — clone hcth row
+    # Hcwjt 无机体: clone hcth row
     ch_r, ch_m = CHARS["Hcwjt"]["Regular"], CHARS["Hcwjt"]["Medium"]
     w = {
         "Regular": mk_weight("wenfeng-hcwjt", "Regular", 400, ch_r["chars"], ch_r["glyphs"], "Regular.otf"),

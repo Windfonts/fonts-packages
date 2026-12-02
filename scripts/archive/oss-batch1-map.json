@@ -151,7 +151,7 @@
       ],
       "maxWeights": 2,
       "desc": "寒蝉锦书宋。SIL OFL 1.1。",
-      "note": "release zip ~241MB — prefer Regular only if disk tight"
+      "note": "release zip ~241MB (prefer Regular only if disk tight)"
     },
     {
       "wave": "chilltype",
@@ -590,7 +590,7 @@
       ],
       "maxWeights": 3,
       "desc": "975 黑体。SIL OFL 1.1。",
-      "note": "release files named 200W/300W/400W — map 400W→Regular"
+      "note": "release files named 200W/300W/400W; map 400W→Regular"
     },
     {
       "wave": "lxgw",
@@ -705,7 +705,7 @@
       "source": "release",
       "maxWeights": 1,
       "desc": "思源等宽。SIL OFL 1.1。",
-      "note": "TTC — needs extract; may skip if too heavy",
+      "note": "TTC (needs extract; may skip if too heavy)",
       "skip": true,
       "skipReason": "SourceHanMono.ttc 单文件 119MB，需 TTC 拆包；本波先 skip，另排"
     },

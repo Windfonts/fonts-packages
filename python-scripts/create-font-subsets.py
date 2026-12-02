@@ -73,7 +73,7 @@ CHARSET_DEFINITIONS = {
     }
 }
 
-# SUBSET_ONLY=full 或 full,en —— 入库波次可只出 full，省磁盘/时间
+# SUBSET_ONLY=full 或 full,en：入库波次可只出 full，省磁盘/时间
 _subset_only = os.environ.get('SUBSET_ONLY', '').strip()
 if _subset_only:
     _want = {x.strip() for x in _subset_only.split(',') if x.strip()}

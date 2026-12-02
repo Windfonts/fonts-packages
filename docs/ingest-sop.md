@@ -1,6 +1,6 @@
 # 字体入库 SOP（fonts-packages → OSS）
 
-本仓只做一件事：把源字体变成 OSS 上的 webfont 包。**不改店面目录、不改 wenfeng.org 条目、不改 `/api/css` 的 `fontFamily`**（见 `AGENTS.md` / `CLAUDE.md`，红线优先级高于 `README.md`——README 已过时）。
+本仓只做一件事：把源字体变成 OSS 上的 webfont 包。**不改店面目录、不改 wenfeng.org 条目、不改 `/api/css` 的 `fontFamily`**（见 `AGENTS.md` / `CLAUDE.md`，红线优先级高于 `README.md`（README 已过时））。
 
 产物落点：`oss://wenfeng-fonts`（广州），公开地址 `https://cn.windfonts.com/fonts-packages/{目录}/{字重}/{子集}/result.css`。
 
@@ -48,8 +48,8 @@ python3 python-scripts/analyze-fonts.py inspect fonts/Xxx/Regular.ttf  # 单文�
 
 产物：
 
-- `metadata/font-mapping.json` — convert.js 的命名依据
-- `metadata/font-analysis.json` / `.csv` — 字符统计报告
+- `metadata/font-mapping.json`：convert.js 的命名依据
+- `metadata/font-analysis.json` / `.csv`：字符统计报告
 
 要点：
 
@@ -57,7 +57,7 @@ python3 python-scripts/analyze-fonts.py inspect fonts/Xxx/Regular.ttf  # 单文�
 - `font_family` 规则：Regular/Normal 字重 → `WF-{Norm}`；其他字重 → `WF-{Norm}-{Weight}`。
 - AI 只补 designer/copyright/category/license 等元数据字段；没配 key 时降级模式仍能出 mapping，只是字段空。
 - **小批量或限流确定性兜底**：**小批量（≤20 款）或 AI 限流尾项，直接用 `TTFont` `name` 表 + 权威档案确定性补齐**，**禁止死等 AI 额度**。
-- 字体名映射查不到时 convert.js 会 warn 并回退用目录名——**上线前检查日志里没有成片 "未找到映射"**。
+- 字体名映射查不到时 convert.js 会 warn 并回退用目录名，**上线前检查日志里没有成片 "未找到映射"**。
 
 ### `font-mapping.json` 格式
 
@@ -104,7 +104,7 @@ SUBSET_ONLY=full python3 python-scripts/create-font-subsets.py   # 只出 full�
 
 产物：`fonts-subset/{Norm}/{Weight}/{Weight}-{suffix}.ttf`，suffix ∈ `full` / `en` / `zh` / `zh-common`（约 3500 常用字）。
 
-- `full` 档不做 subset，是 copy——文件大，全量入库才需要。
+- `full` 档不做 subset，是 copy，文件较大，全量入库才需要。
 - 子集为空（cmap 为空）的版本会被跳过并告警。
 
 ## 4. 转换分包 → `dist/`
@@ -127,7 +127,7 @@ node scripts/convert.js
 
 1. 把不在本批的 `fonts/{Norm}/` 临时 `mv` 到旁边的 park 目录（如 `_oss_batch_park/` 或 `~/Projects/_fonts_park/`）；
 2. 跑 analyze → subset → convert → upload；
-3. 上传后 `dist/{Norm}/` 可删；源字体去留自定——`fonts/` 本身 gitignore，历史批次习惯把已入库的源移到 `_fonts_park` 类 staging 归档。
+3. 上传后 `dist/{Norm}/` 可删；源字体去留自定，`fonts/` 本身 gitignore，历史批次习惯把已入库的源移到 `_fonts_park` 类 staging 归档。
 
 `SUBSET_ONLY=full` 可进一步只出 full 档。手工单字体入库时同理：只留目标家族目录再跑流水线，跑完恢复其余目录。
 
@@ -150,7 +150,7 @@ node scripts/upload.js
 curl -sI "https://cn.windfonts.com/fonts-packages/{norm小写}/{Weight}/{version}/result.css" | head -3
 ```
 
-确认 200 且 `font-family` 是 `WF-*`。目录必须全小写——混写目录对公开 URL 是 404（2026-10-06 起）。
+确认 200 且 `font-family` 是 `WF-*`。目录必须全小写，混写目录对公开 URL 是 404（2026-10-06 起）。
 
 ## 7. preview-shop 预览包（可选）
 
@@ -175,7 +175,7 @@ node scripts/upload-preview-shop.js --apply  # 上传 staging/preview-shop-oss �
 
 **硬约束：渲染源不能是 CFF2 表的字体**（Satori/resvg 报
 `Font doesn't contain TrueType or CFF outlines`）。CFF2 可变字体要先静态化，
-且实例化后表仍是 CFF2——需要换 CFF(1) 静态实例（先例：syhtxs 思源黑体像素
+且实例化后表仍是 CFF2，需要换 CFF(1) 静态实例（先例：syhtxs 思源黑体像素
 用 `fonts/syhtcn/SourceHanSansCN-Regular.otf` 替代渲染，2026-11-21）。
 入库前用 `fontTools` 查 `'CFF2' in TTFont(path)` 预检；BDF/位图字体同样不可渲染。
 
@@ -183,7 +183,7 @@ node scripts/upload-preview-shop.js --apply  # 上传 staging/preview-shop-oss �
 
 每个新字体在 `scripts/` 留一份 `{norm}-map.json`，格式见 `scripts/yzdr-map.json`：来源 URL、tag、sha256、license、family/短码、glyphCount、nameNote。**入库后提交这个文件**，它是这批 OSS 包的台账。
 
-历史批次脚本已归档到 `scripts/archive/`（`oss-*`、`lxgw-*`、`oss-unify-20261007/` 批处理，以及 `fix-*`/`offline-*`/`republish-*` vault prod.db 一次性修复）——**不是常驻流程，不要照抄重跑**；`*-map.json` 台账留在 `scripts/` 根。
+历史批次脚本已归档到 `scripts/archive/`（`oss-*`、`lxgw-*`、`oss-unify-20261007/` 批处理，以及 `fix-*`/`offline-*`/`republish-*` vault prod.db 一次性修复），**不是常驻流程，不要照抄重跑**；`*-map.json` 台账留在 `scripts/` 根。
 
 唯一例外是 `scripts/normalize-pack-case.js`：OSS 上混写目录小写化工具，默认 dry-run，`--go` 执行、`--only={norm}` 单个、`--merge-only` 只合并不删（桶 ACL 可能拒删）。
 

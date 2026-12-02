@@ -43,7 +43,7 @@
         "Xcdj"
       ],
       "log": "build-pixel-wave3-20260925.log（Xcdj 由 wave3-fix 重灌，主批因 W35 空文件 upload 未跑，其余 8 款由 wave3-re 重灌）",
-      "note": "Xcdz 主批构建的 norm 是端庄宋体误用——撞已有香萃打字机 Xcdz，DB 端未插入（skip 逻辑挡下），端庄宋体最终未入库，待下批以 Xcdzs norm 重灌"
+      "note": "Xcdz 主批构建的 norm 是端庄宋体误用，撞已有香萃打字机 Xcdz，DB 端未插入（skip 逻辑挡下），端庄宋体最终未入库，待下批以 Xcdzs norm 重灌"
     },
     "wave4": {
       "fonts": [
