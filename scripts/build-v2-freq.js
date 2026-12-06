@@ -111,6 +111,7 @@ async function buildV2FontPackage(options) {
   const shardPlan = buildSubsetsByAlgo(algo, prep.preparedBuffer, {
     freqTablePath: options.freqTablePath,
     cooccurCorpusPath: options.cooccurCorpusPath,
+    cooccurOverride: options.cooccurOverride,
   });
 
   const metricOverride = computeMetricOverrides(prep.preparedBuffer, familyName);
@@ -157,6 +158,7 @@ async function buildV2FontPackage(options) {
     preserveInputOrder: Boolean(shardPlan.preserveInputOrder),
     enableSmartRangeBridge: Boolean(shardPlan.enableSmartRangeBridge),
     sourceCodepoints: shardPlan.sourceCodepoints,
+    bucketMeta: shardPlan.bucketMeta,
   });
 
   const compliance = await restoreAndVerifyCompliance({
@@ -170,6 +172,21 @@ async function buildV2FontPackage(options) {
 
   for (const item of cssStats.chunks) {
     item.bytes = fs.statSync(path.join(outDir, item.file)).size;
+  }
+
+  const shardingMeta = {
+    algorithm: algo,
+    targetChunkSizeKb: chunkSizeKb,
+    chunkCount: cssStats.chunkCount,
+    totalWoff2Bytes: compliance.totalWoff2Bytes,
+    avgChunkBytes: Math.round(compliance.totalWoff2Bytes / cssStats.chunkCount),
+    topWarmupFiles: cssStats.topWarmupFiles,
+    subsetStats: shardPlan.stats,
+  };
+  if (options.cooccurOverride) {
+    shardingMeta.cooccurOverride = typeof options.cooccurOverride === 'string'
+      ? path.basename(options.cooccurOverride)
+      : 'inline-object';
   }
 
   const elapsedMs = Date.now() - startTime;
@@ -187,15 +204,8 @@ async function buildV2FontPackage(options) {
       sourceFile: path.basename(inputPath),
       sourceBytes: fs.statSync(inputPath).size,
     },
-    sharding: {
-      algorithm: algo,
-      targetChunkSizeKb: chunkSizeKb,
-      chunkCount: cssStats.chunkCount,
-      totalWoff2Bytes: compliance.totalWoff2Bytes,
-      avgChunkBytes: Math.round(compliance.totalWoff2Bytes / cssStats.chunkCount),
-      topWarmupFiles: cssStats.topWarmupFiles,
-      subsetStats: shardPlan.stats,
-    },
+    sharding: shardingMeta,
+    chunks: cssStats.chunks,
     css: {
       rawBeforeOptBytes: cssStats.rawCssBytes,
       minifiedBytes: cssStats.cssBytes,
@@ -235,6 +245,7 @@ async function runCli() {
     .option('algo', { alias: 'a', type: 'string', default: DEFAULT_ALGO, choices: SUPPORTED_ALGOS, describe: 'Sharding algorithm' })
     .option('chunk-size', { type: 'number', default: 35, describe: 'Target WOFF2 chunk size in KB' })
     .option('vertical', { type: 'boolean', default: false, describe: 'Preserve vertical layout features (vert/vrt2)' })
+    .option('cooccur-override', { type: 'string', describe: 'Path to edge-mined co-occurrence override JSON' })
     .strict()
     .help()
     .parseSync();
@@ -249,6 +260,7 @@ async function runCli() {
     algo: argv.algo,
     chunkSize: argv.chunkSize,
     vertical: argv.vertical,
+    cooccurOverride: argv.cooccurOverride,
     silent: true,
   });
 

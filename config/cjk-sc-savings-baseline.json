@@ -1,0 +1,41 @@
+{
+  "schemaVersion": "1.0.0",
+  "description": "Calibrated WindFonts edge telemetry and Gold-Standard benchmark baseline (2026-12-06)",
+  "edgeTelemetry": {
+    "host": "cn.windfonts.com",
+    "dailyValidFontTrafficGb": 61.15,
+    "syhtcjkTrafficShare": 0.5743,
+    "cnRegionTrafficShare": 0.962,
+    "hkRegionTrafficShare": 0.038,
+    "daysPerMonth": 30
+  },
+  "pricingCnyPerGb": {
+    "cn": 0.18,
+    "hk": 0.26
+  },
+  "fontBenchmarks": {
+    "syhtcjk": {
+      "slug": "syhtcjk",
+      "label": "Source Han Sans CJK Regular",
+      "nominalSourceMb": 16.0,
+      "charCount": 44680,
+      "woff2TotalMiB": 9.76,
+      "legacyLivePageKiB": 1168.40,
+      "v1UnicodePageKiB": 770.88,
+      "v3ParetoPageKiB": 528.68,
+      "v3HybridSubsetdPageKiB": 478.08
+    },
+    "syhtcn": {
+      "slug": "syhtcn",
+      "label": "Source Han Sans CN Regular",
+      "nominalSourceMb": 8.0,
+      "charCount": 30926,
+      "woff2TotalMiB": 7.46,
+      "v1UnicodePageKiB": 701.03,
+      "v3ParetoPageKiB": 505.81,
+      "v3HybridSubsetdPageKiB": 457.25,
+      "v3HybridReclusteredPageKiB": 425.24
+    }
+  },
+  "defaultMainlandMigrationRatios": [0.30, 0.50, 0.70, 0.90]
+}

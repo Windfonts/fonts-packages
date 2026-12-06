@@ -130,6 +130,7 @@ function optimizeCssAndAssets(options) {
     preserveInputOrder = false,
     enableSmartRangeBridge = false,
     sourceCodepoints = null,
+    bucketMeta = null,
   } = options;
 
   const cssPath = path.join(outDir, 'result.css');
@@ -199,12 +200,15 @@ function optimizeCssAndAssets(options) {
       `font-display:swap;src:url(${shortFile})format(woff2);unicode-range:${mergedRange}}`
     );
 
+    const metaItem = preserveInputOrder && Array.isArray(bucketMeta) ? bucketMeta[blocks[i].numericIndex] : null;
     chunkRecords.push({
       index: i,
       file: shortFile,
       bytes: byteSize,
       charCount: blocks[i].codepoints.length,
       priorityGroup: blocks[i].priority.group,
+      ...(metaItem && metaItem.tier ? { tier: metaItem.tier } : {}),
+      unicodeRange: formatUnicodeRange(blocks[i].codepoints, { smartBridge: false }),
     });
   }
 
