@@ -11,11 +11,12 @@ const { buildFreqSubsets } = require('./v2/freq-subsets');
 const { buildTaperSubsets } = require('./v2/algo-taper');
 const { buildCooccurSubsets } = require('./v2/algo-cooccur');
 const { buildParetoSubsets } = require('./v2/algo-pareto');
+const { buildV4OptSubsets } = require('./v2/algo-v4-opt');
 const { computeMetricOverrides } = require('./v2/metric-override');
 const { optimizeCssAndAssets } = require('./v2/css-optimizer');
 const { prepareCompliantSourceFont, restoreAndVerifyCompliance } = require('./v2/compliance-check');
 
-const SUPPORTED_ALGOS = ['v3_pareto', 'v3_cooccur', 'v2_taper', 'v2_freq_flat'];
+const SUPPORTED_ALGOS = ['v4_opt', 'v3_pareto', 'v3_cooccur', 'v2_taper', 'v2_freq_flat'];
 const DEFAULT_ALGO = 'v3_pareto';
 
 const WEIGHT_MAP = {
@@ -68,6 +69,7 @@ function resolveInputFontPath(inputArg) {
 
 function buildSubsetsByAlgo(algo, fontBuffer, options = {}) {
   const normalized = String(algo || DEFAULT_ALGO).trim().toLowerCase();
+  if (normalized === 'v4_opt') return buildV4OptSubsets(fontBuffer, options);
   if (normalized === 'v3_pareto') return buildParetoSubsets(fontBuffer, options);
   if (normalized === 'v3_cooccur') return buildCooccurSubsets(fontBuffer, options);
   if (normalized === 'v2_taper') return buildTaperSubsets(fontBuffer, options);
@@ -117,7 +119,7 @@ async function buildV2FontPackage(options) {
   const metricOverride = computeMetricOverrides(prep.preparedBuffer, familyName);
 
   const effectiveChunkBytes = shardPlan.useExplicitFontFeature === false
-    ? Math.max(chunkSizeKb, 180) * 1024
+    ? Math.max(chunkSizeKb, shardPlan.minChunkSizeKb || 180) * 1024
     : chunkSizeKb * 1024;
 
   await fontSplit({
@@ -157,7 +159,9 @@ async function buildV2FontPackage(options) {
     freqRankMap: shardPlan.freqRankMap,
     preserveInputOrder: Boolean(shardPlan.preserveInputOrder),
     enableSmartRangeBridge: Boolean(shardPlan.enableSmartRangeBridge),
+    rangeBridgeMode: shardPlan.rangeBridgeMode || null,
     sourceCodepoints: shardPlan.sourceCodepoints,
+    unsafeUnmappedSet: shardPlan.unsafeUnmappedSet || null,
     bucketMeta: shardPlan.bucketMeta,
   });
 

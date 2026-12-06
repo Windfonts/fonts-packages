@@ -40,11 +40,35 @@ function isSafeCjkBridgeable(cp) {
   );
 }
 
+function getV4SafeBridgeMaxGap(cp, isCompactCmap) {
+  if (cp >= 0x20000 && cp <= 0x323af) return 65536;
+  if (cp >= 0x3400 && cp <= 0x4dbf) return isCompactCmap ? 32 : 2048;
+  if (cp >= 0x4e00 && cp <= 0x9fff) return isCompactCmap ? 8 : 2048;
+  if (cp >= 0xf900 && cp <= 0xfaff) return 1024;
+  if (cp >= 0xa000 && cp <= 0xd7af) return 4096;
+  if ((cp >= 0x2e80 && cp <= 0x2fdf) || (cp >= 0x3040 && cp <= 0x33ff)) return 1024;
+  if ((cp >= 0xfe10 && cp <= 0xfe6f) || (cp >= 0xff01 && cp <= 0xffef)) return 128;
+  return 0;
+}
+
+function formatSingleRangeToken(start, end, hex, useWildcards) {
+  if (start === end) return `U+${hex(start)}`;
+  if (useWildcards) {
+    if ((start & 0xfff) === 0 && end === start + 0xfff) return `U+${(start >>> 12).toString(16)}???`;
+    if ((start & 0xff) === 0 && end === start + 0xff) return `U+${(start >>> 8).toString(16)}??`;
+    if ((start & 0xf) === 0 && end === start + 0xf) return `U+${(start >>> 4).toString(16)}?`;
+  }
+  return `U+${hex(start)}-${hex(end)}`;
+}
+
 function formatUnicodeRange(codepoints, options = {}) {
   const sorted = Array.from(new Set(codepoints)).sort((a, b) => a - b);
   if (sorted.length === 0) return '';
-  const { smartBridge = false, sourceCodepoints = null } = options;
-  const hex = (n) => (smartBridge ? n.toString(16) : n.toString(16).toUpperCase());
+  const { smartBridge = false, rangeBridgeMode = null, sourceCodepoints = null, unsafeUnmappedSet = null } = options;
+  const isV4Bridge = rangeBridgeMode === 'v4_cmap_holes';
+  const useLowerHex = smartBridge || isV4Bridge;
+  const hex = (n) => (useLowerHex ? n.toString(16) : n.toString(16).toUpperCase());
+  const isCompactCmap = Boolean(sourceCodepoints && sourceCodepoints.size < 18000);
 
   const parts = [];
   let start = sorted[0];
@@ -55,8 +79,22 @@ function formatUnicodeRange(codepoints, options = {}) {
       end = cp;
       continue;
     }
-    let canBridge = smartBridge && sourceCodepoints && (cp - end <= 512) && isSafeCjkBridgeable(end) && isSafeCjkBridgeable(cp);
-    if (canBridge) {
+    let canBridge = false;
+    if (isV4Bridge && sourceCodepoints) {
+      const capA = getV4SafeBridgeMaxGap(end, isCompactCmap);
+      const capB = getV4SafeBridgeMaxGap(cp, isCompactCmap);
+      const maxGap = Math.min(capA, capB);
+      if (maxGap > 0 && cp - end <= maxGap) {
+        canBridge = true;
+        for (let g = end + 1; g < cp; g++) {
+          if (sourceCodepoints.has(g) || getV4SafeBridgeMaxGap(g, isCompactCmap) === 0 || (unsafeUnmappedSet && unsafeUnmappedSet.has(g))) {
+            canBridge = false;
+            break;
+          }
+        }
+      }
+    } else if (smartBridge && sourceCodepoints && (cp - end <= 512) && isSafeCjkBridgeable(end) && isSafeCjkBridgeable(cp)) {
+      canBridge = true;
       for (let g = end + 1; g < cp; g++) {
         if (sourceCodepoints.has(g) || !isSafeCjkBridgeable(g)) {
           canBridge = false;
@@ -67,12 +105,12 @@ function formatUnicodeRange(codepoints, options = {}) {
     if (canBridge) {
       end = cp;
     } else {
-      parts.push(start === end ? `U+${hex(start)}` : `U+${hex(start)}-${hex(end)}`);
+      parts.push(formatSingleRangeToken(start, end, hex, isV4Bridge));
       start = cp;
       end = cp;
     }
   }
-  parts.push(start === end ? `U+${hex(start)}` : `U+${hex(start)}-${hex(end)}`);
+  parts.push(formatSingleRangeToken(start, end, hex, isV4Bridge));
   return parts.join(',');
 }
 
@@ -113,9 +151,7 @@ function computeBlockPriority(block, freqRankMap) {
   if (asciiCount >= 10 || (block.codepoints.includes(0x41) && block.codepoints.includes(0x30))) {
     return { group: 0, rank: -asciiCount, minCp: block.minCp };
   }
-  if (bestFreqRank !== Infinity) {
-    return { group: 1, rank: bestFreqRank, minCp: block.minCp };
-  }
+  if (bestFreqRank !== Infinity) return { group: 1, rank: bestFreqRank, minCp: block.minCp };
   return { group: 2, rank: block.minCp, minCp: block.minCp };
 }
 
@@ -129,25 +165,21 @@ function optimizeCssAndAssets(options) {
     freqRankMap = null,
     preserveInputOrder = false,
     enableSmartRangeBridge = false,
+    rangeBridgeMode = null,
     sourceCodepoints = null,
+    unsafeUnmappedSet = null,
     bucketMeta = null,
   } = options;
 
   const cssPath = path.join(outDir, 'result.css');
-  if (!fs.existsSync(cssPath)) {
-    throw new Error(`Missing result.css in output directory: ${outDir}`);
-  }
+  if (!fs.existsSync(cssPath)) throw new Error(`Missing result.css in output directory: ${outDir}`);
 
   const rawCss = fs.readFileSync(cssPath, 'utf8');
   const rawCssBytes = Buffer.byteLength(rawCss, 'utf8');
   const blocks = parseFontFaceBlocks(rawCss);
-  if (blocks.length === 0) {
-    throw new Error(`No valid @font-face woff2 declarations found in ${cssPath}`);
-  }
+  if (blocks.length === 0) throw new Error(`No valid @font-face woff2 declarations found in ${cssPath}`);
 
-  for (const block of blocks) {
-    block.priority = computeBlockPriority(block, freqRankMap);
-  }
+  for (const block of blocks) block.priority = computeBlockPriority(block, freqRankMap);
 
   if (preserveInputOrder) {
     blocks.sort((a, b) => a.numericIndex - b.numericIndex || a.minCp - b.minCp);
@@ -162,9 +194,7 @@ function optimizeCssAndAssets(options) {
   const tempPaths = [];
   for (let i = 0; i < blocks.length; i++) {
     const srcPath = path.join(outDir, blocks[i].originalFile);
-    if (!fs.existsSync(srcPath)) {
-      throw new Error(`Referenced chunk file missing on disk: ${srcPath}`);
-    }
+    if (!fs.existsSync(srcPath)) throw new Error(`Referenced chunk file missing on disk: ${srcPath}`);
     const tmpPath = path.join(outDir, `__v2_stage_${i}.woff2`);
     fs.renameSync(srcPath, tmpPath);
     tempPaths.push(tmpPath);
@@ -176,10 +206,7 @@ function optimizeCssAndAssets(options) {
   const cleanStyle = String(fontStyle).trim();
   const cleanWeight = String(fontWeight).trim();
   const cssParts = [];
-
-  if (fallbackCssRule) {
-    cssParts.push(fallbackCssRule.trim());
-  }
+  if (fallbackCssRule) cssParts.push(fallbackCssRule.trim());
 
   for (let i = 0; i < blocks.length; i++) {
     const shortFile = `${i.toString(36)}.woff2`;
@@ -190,7 +217,9 @@ function optimizeCssAndAssets(options) {
     totalWoff2Bytes += byteSize;
     const mergedRange = formatUnicodeRange(blocks[i].codepoints, {
       smartBridge: enableSmartRangeBridge,
+      rangeBridgeMode,
       sourceCodepoints,
+      unsafeUnmappedSet,
     });
 
     const stylePart = cleanStyle && cleanStyle !== 'normal' ? `font-style:${cleanStyle};` : '';

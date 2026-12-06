@@ -34,6 +34,7 @@ const ALGO_LABELS = {
   v2_taper: 'v2_taper (自适应梯度分片 + 智能区间桥接)',
   v3_cooccur: 'v3_cooccur (Round 1 宽带 PMI 共现聚簇)',
   v3_pareto: 'v3_pareto (倒U多档共现 + 紧凑BMP/ExtA冷尾)',
+  v4_opt: 'v4_opt (字形字节权重 + SA互换精炼 + 孔洞桥接)',
 };
 
 const toKiB = (bytes) => Number((bytes / 1024).toFixed(2));
@@ -175,20 +176,36 @@ export async function runGoldBenchmark(options = {}) {
         pages: preparedPages,
       });
 
-      let paretoChunkIndex = null;
-      let paretoCssBrotliBytes = 0;
-      for (const algo of ['v2_freq_flat', 'v2_taper', 'v3_cooccur', 'v3_pareto']) {
+      const buildHybridPages = (chunkIdx, cssBr) => preparedPages.map((p, idx) => {
+        const hero = heroSubsets[idx];
+        const remBodyCps = new Set();
+        for (const cp of p.pageCps) if (!hero.coveredSet.has(cp)) remBodyCps.add(cp);
+        if (remBodyCps.size === 0) {
+          return {
+            id: p.id, name: p.name, hero1RttKiB: toKiB(hero.woff2Bytes),
+            hitRequests: 1, hitWoff2Bytes: hero.woff2Bytes, totalTransferBytes: hero.cssBrotliBytes + hero.woff2Bytes,
+          };
+        }
+        const bodySim = simulateStaticTransfer(chunkIdx, cssBr, remBodyCps);
+        return {
+          id: p.id, name: p.name, hero1RttKiB: toKiB(hero.woff2Bytes),
+          hitRequests: 1 + bodySim.hitRequests,
+          hitWoff2Bytes: hero.woff2Bytes + bodySim.hitWoff2Bytes,
+          totalTransferBytes: hero.cssBrotliBytes + hero.woff2Bytes + bodySim.totalTransferBytes,
+        };
+      });
+
+      const algoRuns = {};
+      for (const algo of ['v2_freq_flat', 'v2_taper', 'v3_cooccur', 'v3_pareto', 'v4_opt']) {
         const outDir = path.join(fontWorkDir, algo);
         const built = await buildV2FontPackage({ font: fMeta.slug, input: inputPath, out: outDir, family: fMeta.family, algo, silent: true });
         const m = built.manifest;
         const idx = loadChunkIndex(outDir);
-        if (algo === 'v3_pareto') {
-          paretoChunkIndex = idx;
-          paretoCssBrotliBytes = m.css.brotliBytes;
-        }
+        algoRuns[algo] = { idx, cssBr: m.css.brotliBytes };
         strategies[algo] = packStrategyRecord({
           label: ALGO_LABELS[algo],
           chunkCount: m.sharding.chunkCount,
+          extra: { lostCharCount: m.compliance.lostCharCount },
           totalWoff2Bytes: m.sharding.totalWoff2Bytes,
           monolithicWoff2Bytes,
           sfnt: measureSfntDuplicateOverhead(outDir),
@@ -201,31 +218,20 @@ export async function runGoldBenchmark(options = {}) {
         });
       }
 
-      const hybridPages = preparedPages.map((p, idx) => {
-        const hero = heroSubsets[idx];
-        const remBodyCps = new Set();
-        for (const cp of p.pageCps) if (!hero.coveredSet.has(cp)) remBodyCps.add(cp);
-        if (remBodyCps.size === 0) {
-          return {
-            id: p.id, name: p.name, hero1RttKiB: toKiB(hero.woff2Bytes),
-            hitRequests: 1, hitWoff2Bytes: hero.woff2Bytes, totalTransferBytes: hero.cssBrotliBytes + hero.woff2Bytes,
-          };
-        }
-        const bodySim = simulateStaticTransfer(paretoChunkIndex, paretoCssBrotliBytes, remBodyCps);
-        return {
-          id: p.id, name: p.name, hero1RttKiB: toKiB(hero.woff2Bytes),
-          hitRequests: 1 + bodySim.hitRequests,
-          hitWoff2Bytes: hero.woff2Bytes + bodySim.hitWoff2Bytes,
-          totalTransferBytes: hero.cssBrotliBytes + hero.woff2Bytes + bodySim.totalTransferBytes,
-        };
-      });
-
-      const basePareto = strategies.v3_pareto;
+      const v3HybridPages = buildHybridPages(algoRuns.v3_pareto.idx, algoRuns.v3_pareto.cssBr);
       strategies.v3_hybrid = {
-        ...basePareto,
+        ...strategies.v3_pareto,
         label: 'v3_hybrid (subsetd 1-RTT 首屏标题 + v3_pareto 正文)',
-        summary: summarizePageResults(hybridPages, preparedPages),
-        perPage: hybridPages,
+        summary: summarizePageResults(v3HybridPages, preparedPages),
+        perPage: v3HybridPages,
+      };
+
+      const v4HybridPages = buildHybridPages(algoRuns.v4_opt.idx, algoRuns.v4_opt.cssBr);
+      strategies.v4_hybrid = {
+        ...strategies.v4_opt,
+        label: 'v4_hybrid (subsetd 1-RTT 首屏标题 + v4_opt 正文)',
+        summary: summarizePageResults(v4HybridPages, preparedPages),
+        perPage: v4HybridPages,
       };
 
       fontReports[fMeta.slug] = {
