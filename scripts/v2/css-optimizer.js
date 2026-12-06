@@ -1,0 +1,217 @@
+'use strict';
+
+const fs = require('fs');
+const path = require('path');
+const zlib = require('zlib');
+
+function parseUnicodeRange(rangeStr) {
+  const cps = [];
+  if (!rangeStr) return cps;
+  for (const rawPart of String(rangeStr).split(',')) {
+    const token = rawPart.trim();
+    if (!token) continue;
+    const wildcard = /^U\+([0-9A-Fa-f?]+)$/i.exec(token);
+    if (wildcard && token.includes('?')) {
+      const hexLo = wildcard[1].replace(/\?/g, '0');
+      const hexHi = wildcard[1].replace(/\?/g, 'F');
+      const start = parseInt(hexLo, 16);
+      const end = parseInt(hexHi, 16);
+      if (Number.isFinite(start) && Number.isFinite(end) && end >= start) {
+        for (let cp = start; cp <= end; cp++) cps.push(cp);
+      }
+      continue;
+    }
+    const match = /^U\+([0-9A-Fa-f]+)(?:-([0-9A-Fa-f]+))?$/i.exec(token);
+    if (!match) continue;
+    const start = parseInt(match[1], 16);
+    const end = match[2] ? parseInt(match[2], 16) : start;
+    if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) continue;
+    for (let cp = start; cp <= end; cp++) cps.push(cp);
+  }
+  return Array.from(new Set(cps)).sort((a, b) => a - b);
+}
+
+function formatUnicodeRange(codepoints) {
+  const sorted = Array.from(new Set(codepoints)).sort((a, b) => a - b);
+  if (sorted.length === 0) return '';
+  const parts = [];
+  let start = sorted[0];
+  let end = sorted[0];
+  for (let i = 1; i < sorted.length; i++) {
+    const cp = sorted[i];
+    if (cp === end + 1) {
+      end = cp;
+    } else {
+      parts.push(
+        start === end
+          ? `U+${start.toString(16).toUpperCase()}`
+          : `U+${start.toString(16).toUpperCase()}-${end.toString(16).toUpperCase()}`
+      );
+      start = cp;
+      end = cp;
+    }
+  }
+  parts.push(
+    start === end
+      ? `U+${start.toString(16).toUpperCase()}`
+      : `U+${start.toString(16).toUpperCase()}-${end.toString(16).toUpperCase()}`
+  );
+  return parts.join(',');
+}
+
+function parseFontFaceBlocks(cssText) {
+  const blocks = [];
+  const regex = /@font-face\s*\{([^}]+)\}/gi;
+  let match;
+  while ((match = regex.exec(cssText)) !== null) {
+    const body = match[1];
+    const urlMatch = /url\(\s*["']?(?:\.\/)?([^"')]+?\.woff2)["']?\s*\)/i.exec(body);
+    const rangeMatch = /unicode-range\s*:\s*([^;]+)/i.exec(body);
+    if (!urlMatch || !rangeMatch) continue;
+    const fileName = path.basename(urlMatch[1]);
+    const codepoints = parseUnicodeRange(rangeMatch[1]);
+    if (codepoints.length === 0) continue;
+    blocks.push({
+      originalFile: fileName,
+      codepoints,
+      minCp: codepoints[0],
+      maxCp: codepoints[codepoints.length - 1],
+    });
+  }
+  return blocks;
+}
+
+function computeBlockPriority(block, freqRankMap) {
+  let asciiCount = 0;
+  let bestFreqRank = Infinity;
+  for (const cp of block.codepoints) {
+    if (cp >= 0x20 && cp <= 0x7e) asciiCount++;
+    if (freqRankMap && freqRankMap.has(cp)) {
+      const r = freqRankMap.get(cp);
+      if (r < bestFreqRank) bestFreqRank = r;
+    }
+  }
+  if (asciiCount >= 10 || (block.codepoints.includes(0x41) && block.codepoints.includes(0x30))) {
+    return { group: 0, rank: -asciiCount, minCp: block.minCp };
+  }
+  if (bestFreqRank !== Infinity) {
+    return { group: 1, rank: bestFreqRank, minCp: block.minCp };
+  }
+  return { group: 2, rank: block.minCp, minCp: block.minCp };
+}
+
+function optimizeCssAndAssets(options) {
+  const {
+    outDir,
+    familyName,
+    fontWeight = '400',
+    fontStyle = 'normal',
+    fallbackCssRule = '',
+    freqRankMap = null,
+  } = options;
+
+  const cssPath = path.join(outDir, 'result.css');
+  if (!fs.existsSync(cssPath)) {
+    throw new Error(`Missing result.css in output directory: ${outDir}`);
+  }
+
+  const rawCss = fs.readFileSync(cssPath, 'utf8');
+  const rawCssBytes = Buffer.byteLength(rawCss, 'utf8');
+  const blocks = parseFontFaceBlocks(rawCss);
+  if (blocks.length === 0) {
+    throw new Error(`No valid @font-face woff2 declarations found in ${cssPath}`);
+  }
+
+  for (const block of blocks) {
+    block.priority = computeBlockPriority(block, freqRankMap);
+  }
+
+  // Order: ASCII/punctuation base first, then high-frequency CJK tiers, then ascending Unicode tail
+  blocks.sort((a, b) => {
+    if (a.priority.group !== b.priority.group) return a.priority.group - b.priority.group;
+    if (a.priority.rank !== b.priority.rank) return a.priority.rank - b.priority.rank;
+    return a.minCp - b.minCp;
+  });
+
+  // Two-phase atomic rename to short base36 names (0.woff2 .. jd.woff2)
+  const tempPaths = [];
+  for (let i = 0; i < blocks.length; i++) {
+    const srcPath = path.join(outDir, blocks[i].originalFile);
+    if (!fs.existsSync(srcPath)) {
+      throw new Error(`Referenced chunk file missing on disk: ${srcPath}`);
+    }
+    const tmpName = `__v2_stage_${i}.woff2`;
+    const tmpPath = path.join(outDir, tmpName);
+    fs.renameSync(srcPath, tmpPath);
+    tempPaths.push(tmpPath);
+  }
+
+  let totalWoff2Bytes = 0;
+  const chunkRecords = [];
+  const cleanFamily = String(familyName).replace(/["\\]/g, '').trim();
+  const cleanStyle = String(fontStyle).trim();
+  const cleanWeight = String(fontWeight).trim();
+  const cssParts = [];
+
+  if (fallbackCssRule) {
+    cssParts.push(fallbackCssRule.trim());
+  }
+
+  for (let i = 0; i < blocks.length; i++) {
+    const shortBase = i.toString(36);
+    const shortFile = `${shortBase}.woff2`;
+    const finalPath = path.join(outDir, shortFile);
+    fs.renameSync(tempPaths[i], finalPath);
+
+    const byteSize = fs.statSync(finalPath).size;
+    totalWoff2Bytes += byteSize;
+    const mergedRange = formatUnicodeRange(blocks[i].codepoints);
+
+    const stylePart = cleanStyle && cleanStyle !== 'normal' ? `font-style:${cleanStyle};` : '';
+    const weightPart = cleanWeight && cleanWeight !== '400' && cleanWeight !== 'normal' ? `font-weight:${cleanWeight};` : '';
+    cssParts.push(
+      `@font-face{font-family:"${cleanFamily}";${stylePart}${weightPart}` +
+      `font-display:swap;src:url(${shortFile})format(woff2);unicode-range:${mergedRange}}`
+    );
+
+    chunkRecords.push({
+      index: i,
+      file: shortFile,
+      bytes: byteSize,
+      charCount: blocks[i].codepoints.length,
+      priorityGroup: blocks[i].priority.group,
+    });
+  }
+
+  const optimizedCss = cssParts.join('');
+  const cssBuf = Buffer.from(optimizedCss, 'utf8');
+  const gzBuf = zlib.gzipSync(cssBuf, { level: 9 });
+  const brBuf = zlib.brotliCompressSync(cssBuf, {
+    params: {
+      [zlib.constants.BROTLI_PARAM_QUALITY]: 11,
+      [zlib.constants.BROTLI_PARAM_MODE]: zlib.constants.BROTLI_MODE_TEXT,
+    },
+  });
+
+  fs.writeFileSync(cssPath, cssBuf);
+  fs.writeFileSync(`${cssPath}.gz`, gzBuf);
+  fs.writeFileSync(`${cssPath}.br`, brBuf);
+
+  return {
+    chunkCount: chunkRecords.length,
+    totalWoff2Bytes,
+    rawCssBytes,
+    cssBytes: cssBuf.length,
+    gzipBytes: gzBuf.length,
+    brotliBytes: brBuf.length,
+    topWarmupFiles: chunkRecords.slice(0, 20).map((c) => c.file),
+    chunks: chunkRecords,
+  };
+}
+
+module.exports = {
+  parseUnicodeRange,
+  formatUnicodeRange,
+  parseFontFaceBlocks,
+  optimizeCssAndAssets,
+};

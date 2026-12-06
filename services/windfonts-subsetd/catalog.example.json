@@ -1,0 +1,25 @@
+{
+  "base_dir": "/Users/feibisi-studio/Projects/fonts-packages/fonts",
+  "fonts": {
+    "Syhtcjk": {
+      "path": "Syhtcjk/Regular.ttf",
+      "family": "wenfeng-syhtcjk",
+      "preload": true
+    },
+    "syhtcn": {
+      "path": "syhtcn/SourceHanSansCN-Regular.otf",
+      "family": "wenfeng-syhtcn",
+      "preload": true
+    },
+    "Ddjbt": {
+      "path": "Ddjbt/Regular.ttf",
+      "family": "wenfeng-ddjbt",
+      "preload": true
+    },
+    "Albbpht": {
+      "path": "Albbpht/Regular.ttf",
+      "family": "wenfeng-albbpht",
+      "preload": false
+    }
+  }
+}

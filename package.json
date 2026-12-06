@@ -7,6 +7,8 @@
     "analyze": "python3 python-scripts/analyze-fonts.py",
     "subset": "python3 python-scripts/create-font-subsets.py",
     "convert": "node scripts/convert.js",
+    "build:v2": "node scripts/build-v2-freq.js",
+    "test:v2": "node --test tests/test-v2-freq-pipeline.mjs",
     "build": "npm run analyze && npm run subset && npm run convert",
     "upload": "node scripts/upload.js",
     "publish": "node scripts/publish.js",
