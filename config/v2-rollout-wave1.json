@@ -1,0 +1,99 @@
+{
+  "schemaVersion": "2.0.0",
+  "description": "WindFonts v2 Top 10 offline batch rollout manifest",
+  "host": "cn.windfonts.com",
+  "urlPrefix": "/v2",
+  "ossPrefix": "wenfeng/fonts-v2/",
+  "fonts": [
+    {
+      "slug": "syhtcjk",
+      "name": "思源黑体 CJK",
+      "input": "./fonts/Syhtcjk/Regular.ttf",
+      "family": "wenfeng-syhtcjk",
+      "weight": "Regular",
+      "vertical": false,
+      "wave": "wave1-top5"
+    },
+    {
+      "slug": "syhtcn",
+      "name": "思源黑体 CN",
+      "input": "./fonts/syhtcn/SourceHanSansCN-Regular.otf",
+      "family": "wenfeng-syhtcn",
+      "weight": "Regular",
+      "vertical": false,
+      "wave": "wave1-top5"
+    },
+    {
+      "slug": "sydkmjp",
+      "name": "思源等宽 Mono JP",
+      "input": "./fonts/sydkmjp/Regular.ttf",
+      "family": "wenfeng-sydkmjp",
+      "weight": "Regular",
+      "vertical": true,
+      "wave": "wave1-top5"
+    },
+    {
+      "slug": "albbpht",
+      "name": "阿里巴巴普惠体",
+      "input": "./fonts/Albbpht/Regular.ttf",
+      "family": "wenfeng-albbpht",
+      "weight": "Regular",
+      "vertical": false,
+      "wave": "wave1-top5"
+    },
+    {
+      "slug": "ddjbt",
+      "name": "钉钉进步体",
+      "input": "./fonts/Ddjbt/Regular.ttf",
+      "family": "wenfeng-ddjbt",
+      "weight": "Regular",
+      "vertical": false,
+      "wave": "wave1-top5"
+    },
+    {
+      "slug": "xwxxh",
+      "name": "霞鹜新晰黑",
+      "input": "./fonts/Xwxxh/Regular.ttf",
+      "family": "wenfeng-xwxxh",
+      "weight": "Regular",
+      "vertical": false,
+      "wave": "wave1-top10"
+    },
+    {
+      "slug": "syhtsc",
+      "name": "思源黑体 SC",
+      "input": "./fonts/syhtsc/Regular.otf",
+      "family": "wenfeng-syhtsc",
+      "weight": "Regular",
+      "vertical": false,
+      "wave": "wave1-top10"
+    },
+    {
+      "slug": "syhttw",
+      "name": "思源黑体 TW",
+      "input": "./fonts/syhttw/Regular.otf",
+      "family": "wenfeng-syhttw",
+      "weight": "Regular",
+      "vertical": false,
+      "wave": "wave1-top10"
+    },
+    {
+      "slug": "syhthk",
+      "name": "思源黑体 HK",
+      "input": "./fonts/syhthk/Regular.ttf",
+      "family": "wenfeng-syhthk",
+      "weight": "Regular",
+      "vertical": false,
+      "wave": "wave1-top10"
+    },
+    {
+      "slug": "xwwk",
+      "name": "霞鹜文楷",
+      "input": "./fonts/xwwk/LXGWWenKai-Regular.ttf",
+      "family": "wenfeng-xwwk",
+      "weight": "Regular",
+      "vertical": true,
+      "wave": "wave1-top10"
+    }
+  ]
+}
