@@ -111,19 +111,21 @@ describe('Phase 1.5 Lane 1: Top 10 batch v2 builder, edge warmer manifest & safe
     assert.equal(fs.existsSync(TEST_OUT_ROOT), false, 'Temporary /tmp test directory must be cleaned up');
   });
 
-  it('validates config/v2-rollout-wave1.json Top 10 entries and local font files', () => {
+  it('validates config/v2-rollout-wave1.json Top 15 entries and local font files', () => {
     const loaded = loadRolloutManifest(path.join(ROOT_DIR, 'config/v2-rollout-wave1.json'));
-    assert.equal(loaded.fonts.length, 10, 'Rollout wave1 manifest must list exact 10 fonts');
+    assert.equal(loaded.fonts.length, 15, 'Rollout wave1 manifest must list exact 15 fonts');
 
     const slugs = loaded.fonts.map((f) => f.slug.toLowerCase());
-    for (const mustHave of ['syhtcjk', 'syhtcn', 'sydkmjp', 'albbpht', 'ddjbt']) {
-      assert.ok(slugs.includes(mustHave), `Manifest must include required core font ${mustHave}`);
+    for (const mustHave of ['syhtcjk', 'syhtcn', 'sydkmjp', 'albbpht', 'ddjbt', 'almmsht', 'zyytrhr', 'hctyt', 'hcdht', 'mkwxy']) {
+      assert.ok(slugs.includes(mustHave), `Manifest must include required font ${mustHave}`);
     }
 
     const top5 = loaded.fonts.filter((f) => f.wave === 'wave1-top5');
     const top10 = loaded.fonts.filter((f) => f.wave === 'wave1-top10');
+    const liveTop15 = loaded.fonts.filter((f) => f.wave === 'wave1-live-top15');
     assert.equal(top5.length, 5, 'wave1-top5 must contain 5 fonts');
     assert.equal(top10.length, 5, 'wave1-top10 must contain 5 fonts');
+    assert.equal(liveTop15.length, 5, 'wave1-live-top15 must add 5 live top-bandwidth fonts');
 
     for (const entry of loaded.fonts) {
       assert.equal(typeof entry.vertical, 'boolean');
@@ -136,7 +138,7 @@ describe('Phase 1.5 Lane 1: Top 10 batch v2 builder, edge warmer manifest & safe
     assert.ok(verticalSlugs.includes('sydkmjp') && verticalSlugs.includes('xwwk'));
   });
 
-  it('builds wave1-top5 via CLI, resumes wave=all for full Top 10, and verifies --limit', async () => {
+  it('builds wave1-top5 via CLI, resumes wave1-live-top15 for all 15 fonts, and verifies --limit', async () => {
     // 1. CLI build for wave1-top5 (5 fonts)
     execFileSync(
       process.execPath,
@@ -154,13 +156,13 @@ describe('Phase 1.5 Lane 1: Top 10 batch v2 builder, edge warmer manifest & safe
     assert.equal(catWave5.totals.builtCount, 5);
     assert.equal(catWave5.totals.resumedCount, 0);
 
-    // 2. CLI build for wave=all with --resume (skips 5 built, builds remaining 5)
+    // 2. CLI build for wave1-live-top15 with --resume (skips 5 built, builds remaining 10)
     execFileSync(
       process.execPath,
       [
         path.join(ROOT_DIR, 'scripts/v2/batch-build-v2.js'),
         '--manifest', 'config/v2-rollout-wave1.json',
-        '--wave', 'all',
+        '--wave', 'wave1-live-top15',
         '--out', batchOutDir,
         '--resume',
       ],
@@ -168,13 +170,23 @@ describe('Phase 1.5 Lane 1: Top 10 batch v2 builder, edge warmer manifest & safe
     );
 
     const catAll = JSON.parse(fs.readFileSync(path.join(batchOutDir, 'v2-catalog-manifest.json'), 'utf8'));
-    assert.equal(catAll.totals.fontCount, 10);
-    assert.equal(catAll.totals.builtCount, 5, 'Second pass with --resume must only build 5 remaining fonts');
+    assert.equal(catAll.totals.fontCount, 15);
+    assert.equal(catAll.totals.builtCount, 10, 'Second pass with --resume must only build 10 remaining fonts');
     assert.equal(catAll.totals.resumedCount, 5, 'Second pass with --resume must skip 5 existing fonts');
     assert.equal(catAll.totals.allCompliant, true);
     finalCatalog = catAll;
 
-    // 3. Programmatic --limit + --resume verification, then restore full 10-font manifests
+    // 3. Programmatic wave1-top10 backward compat + --limit + --resume verification
+    const wave10Only = await runBatchBuildV2({
+      manifest: path.join(ROOT_DIR, 'config/v2-rollout-wave1.json'),
+      wave: 'wave1-top10',
+      out: batchOutDir,
+      resume: true,
+      quiet: true,
+    });
+    assert.equal(wave10Only.catalogManifest.totals.fontCount, 5);
+    assert.equal(wave10Only.catalogManifest.totals.resumedCount, 5);
+
     const limited = await runBatchBuildV2({
       manifest: path.join(ROOT_DIR, 'config/v2-rollout-wave1.json'),
       wave: 'all',
@@ -199,8 +211,8 @@ describe('Phase 1.5 Lane 1: Top 10 batch v2 builder, edge warmer manifest & safe
       resume: true,
       quiet: true,
     });
-    assert.equal(restored.catalogManifest.totals.fontCount, 10);
-    assert.equal(restored.catalogManifest.totals.resumedCount, 10);
+    assert.equal(restored.catalogManifest.totals.fontCount, 15);
+    assert.equal(restored.catalogManifest.totals.resumedCount, 15);
 
     // 4. Verify all 10 built packages (CSS gz/br, OFL, vertical layout features, page simulation)
     for (const f of finalCatalog.fonts) {
@@ -251,7 +263,7 @@ describe('Phase 1.5 Lane 1: Top 10 batch v2 builder, edge warmer manifest & safe
     assert.equal(warmerDryRunPlan.ok, true);
     assert.equal(warmerDryRunPlan.mode, 'dry-run');
     assert.equal(warmerDryRunPlan.host, 'cn.windfonts.com');
-    assert.equal(warmerDryRunPlan.targets_per_node, 220, '10 fonts * (2 CSS + 20 slices) must equal 220 targets');
+    assert.equal(warmerDryRunPlan.targets_per_node, 330, '15 fonts * (2 CSS + 20 slices) must equal 330 targets');
     assert.ok(warmerDryRunPlan.sample_paths.includes('/v2/syhtcjk/Regular/result.css'));
     assert.ok(warmerDryRunPlan.sample_paths.includes('/v2/syhtcjk/Regular/0.woff2'));
   });
@@ -312,7 +324,7 @@ describe('Phase 1.5 Lane 1: Top 10 batch v2 builder, edge warmer manifest & safe
     uploadDryRunSummary = JSON.parse(rawPlanText);
     assert.equal(uploadDryRunSummary.mode, 'dry-run');
     assert.equal(uploadDryRunSummary.prefix, 'wenfeng/fonts-v2/');
-    assert.equal(uploadDryRunSummary.totalObjects, finalCatalog.totals.totalChunks + 40);
+    assert.equal(uploadDryRunSummary.totalObjects, finalCatalog.totals.totalChunks + 60);
     assert.equal(uploadDryRunSummary.items.every((i) => i.remoteKey.startsWith('wenfeng/fonts-v2/')), true);
 
     await assert.rejects(

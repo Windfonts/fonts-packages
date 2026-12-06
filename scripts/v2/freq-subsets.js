@@ -5,6 +5,15 @@ const path = require('path');
 
 const DEFAULT_FREQ_TABLE_PATH = path.resolve(__dirname, '../../config/zh-freq-table.json');
 
+const CORE_WEB_PUNCT_CPS = [
+  0x00a0, 0x00a3, 0x00a5, 0x00a9, 0x00ae, 0x00b0, 0x00b1, 0x00b7, 0x00d7, 0x00f7,
+  0x2013, 0x2014, 0x2018, 0x2019, 0x201c, 0x201d, 0x2022, 0x2026, 0x2030, 0x2032, 0x2033, 0x203b, 0x20ac,
+  0x2190, 0x2191, 0x2192, 0x2193, 0x2260, 0x2264, 0x2265,
+  0x3000, 0x3001, 0x3002, 0x3008, 0x3009, 0x300a, 0x300b, 0x300c, 0x300d, 0x300e, 0x300f,
+  0x3010, 0x3011, 0x3014, 0x3015, 0x3016, 0x3017,
+  0xff01, 0xff08, 0xff09, 0xff0c, 0xff0e, 0xff1a, 0xff1b, 0xff1f, 0xff3b, 0xff3d, 0xff5b, 0xff5c, 0xff5d, 0xff5e, 0xffe5,
+];
+
 let cachedFreqTable = null;
 
 function loadFreqTable(customPath = DEFAULT_FREQ_TABLE_PATH) {
@@ -157,6 +166,61 @@ function sliceIntoBuckets(codepoints, bucketSize, tierLabel, bucketMeta, subsets
   }
 }
 
+function buildLeanBaseSlice(cpSet, used, subsets, bucketMeta) {
+  const b0 = [];
+  for (let cp = 0x20; cp <= 0x7e; cp++) {
+    if (cpSet.has(cp) && !used.has(cp)) {
+      used.add(cp);
+      b0.push(cp);
+    }
+  }
+  for (const cp of CORE_WEB_PUNCT_CPS) {
+    if (cpSet.has(cp) && !used.has(cp)) {
+      used.add(cp);
+      b0.push(cp);
+    }
+  }
+  if (b0.length > 0) {
+    b0.sort((a, b) => a - b);
+    subsets.push(b0);
+    bucketMeta.push({ tier: 'lean-ascii-punct', count: b0.length, minCp: b0[0], maxCp: b0[b0.length - 1] });
+  }
+  return b0;
+}
+
+function partitionColdTailByScript(remainingCps, bucketMeta, subsets, opts = {}) {
+  const symSize = opts.symSize || 380;
+  const cjkTailSize = opts.cjkTailSize || 620;
+  const cjkBmpSize = opts.cjkBmpSize || cjkTailSize;
+  const cjkExtASize = opts.cjkExtASize || cjkTailSize;
+  const separateExtA = Boolean(opts.cjkBmpSize || opts.cjkExtASize);
+  const hangulSize = opts.hangulSize || 820;
+  const smpSize = opts.smpSize || 640;
+
+  const symbolsAndLatin = [];
+  const cjkBmp = [];
+  const cjkExtACompat = [];
+  const hangul = [];
+  const smpExt = [];
+
+  for (const cp of remainingCps) {
+    if (cp >= 0xac00 && cp <= 0xd7af) hangul.push(cp);
+    else if (cp >= 0x20000) smpExt.push(cp);
+    else if (cp >= 0x4e00 && cp <= 0x9fff) cjkBmp.push(cp);
+    else if ((cp >= 0x3400 && cp <= 0x4dbf) || (cp >= 0xf900 && cp <= 0xfaff)) {
+      (separateExtA ? cjkExtACompat : cjkBmp).push(cp);
+    } else symbolsAndLatin.push(cp);
+  }
+
+  sliceIntoBuckets(symbolsAndLatin, symSize, 'tail-sym', bucketMeta, subsets, false);
+  sliceIntoBuckets(cjkBmp, cjkBmpSize, 'tail-cjk', bucketMeta, subsets, false);
+  if (cjkExtACompat.length > 0) {
+    sliceIntoBuckets(cjkExtACompat, cjkExtASize, 'tail-cjk-exta', bucketMeta, subsets, false);
+  }
+  sliceIntoBuckets(hangul, hangulSize, 'tail-hangul', bucketMeta, subsets, false);
+  sliceIntoBuckets(smpExt, smpSize, 'tail-smp', bucketMeta, subsets, false);
+}
+
 function buildFreqSubsets(fontBuffer, options = {}) {
   const freqTable = loadFreqTable(options.freqTablePath);
   const cmapMap = readFontCmap(fontBuffer);
@@ -166,7 +230,6 @@ function buildFreqSubsets(fontBuffer, options = {}) {
   const subsets = [];
   const bucketMeta = [];
 
-  // Bucket 0: ASCII printable, digits, and high-frequency Chinese/English punctuation
   const b0 = [];
   for (const [start, end] of freqTable.asciiAndPunctRanges) {
     for (let cp = start; cp <= end; cp++) {
@@ -182,7 +245,6 @@ function buildFreqSubsets(fontBuffer, options = {}) {
     bucketMeta.push({ tier: 'ascii-punct', count: b0.length, minCp: b0[0], maxCp: b0[b0.length - 1] });
   }
 
-  // Detect Traditional-primary fonts vs Simplified/Pan-CJK fonts
   const scTop300Hits = freqTable.simplifiedCodepoints.slice(0, 300).filter((cp) => cpSet.has(cp)).length;
   const tcTop300Hits = freqTable.traditionalCodepoints.slice(0, 300).filter((cp) => cpSet.has(cp)).length;
   const isTraditionalPrimary = scTop300Hits < 180 && tcTop300Hits > scTop300Hits;
@@ -213,7 +275,6 @@ function buildFreqSubsets(fontBuffer, options = {}) {
     }
   }
 
-  // Gradient frequency tiers targeting 15-35 KB per WOFF2 chunk
   const tier1 = primaryHits.slice(0, 300);
   const tier2 = primaryHits.slice(300, 1000);
   const tier3 = primaryHits.slice(1000, 2500);
@@ -224,12 +285,10 @@ function buildFreqSubsets(fontBuffer, options = {}) {
   sliceIntoBuckets(tier3, 65, 'freq-t3', bucketMeta, subsets, true);
   sliceIntoBuckets(tier4, 80, 'freq-t4', bucketMeta, subsets, true);
 
-  // Remaining low-frequency & extended CJK codepoints in contiguous Unicode order
   const remaining = allCps.filter((cp) => !used.has(cp));
   const tailSize = options.tailBucketSize || (isMegaCjk ? 85 : allCps.length > 15000 ? 80 : 65);
   sliceIntoBuckets(remaining, tailSize, 'tail', bucketMeta, subsets, false);
 
-  // Strict zero-loss invariant check
   let totalAssigned = 0;
   for (const sub of subsets) totalAssigned += sub.length;
   if (totalAssigned !== allCps.length) {
@@ -237,12 +296,17 @@ function buildFreqSubsets(fontBuffer, options = {}) {
   }
 
   return {
+    algorithm: 'v2_freq_flat',
+    useExplicitFontFeature: true,
+    enableSmartRangeBridge: false,
+    preserveInputOrder: false,
     subsets,
     bucketMeta,
     sourceCodepoints: cpSet,
     cmapMap,
     freqRankMap: freqTable.freqRankMap,
     stats: {
+      algorithm: 'v2_freq_flat',
       sourceCharCount: allCps.length,
       totalBuckets: subsets.length,
       asciiPunctCount: b0.length,
@@ -259,5 +323,8 @@ module.exports = {
   findSfntTable,
   parseCmapSlice,
   readFontCmap,
+  sliceIntoBuckets,
+  buildLeanBaseSlice,
+  partitionColdTailByScript,
   buildFreqSubsets,
 };

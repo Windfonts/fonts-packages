@@ -31,9 +31,21 @@ function parseUnicodeRange(rangeStr) {
   return Array.from(new Set(cps)).sort((a, b) => a - b);
 }
 
-function formatUnicodeRange(codepoints) {
+function isSafeCjkBridgeable(cp) {
+  return (
+    (cp >= 0x3400 && cp <= 0x4dbf) ||
+    (cp >= 0x4e00 && cp <= 0x9fff) ||
+    (cp >= 0xf900 && cp <= 0xfaff) ||
+    (cp >= 0x20000 && cp <= 0x323af)
+  );
+}
+
+function formatUnicodeRange(codepoints, options = {}) {
   const sorted = Array.from(new Set(codepoints)).sort((a, b) => a - b);
   if (sorted.length === 0) return '';
+  const { smartBridge = false, sourceCodepoints = null } = options;
+  const hex = (n) => (smartBridge ? n.toString(16) : n.toString(16).toUpperCase());
+
   const parts = [];
   let start = sorted[0];
   let end = sorted[0];
@@ -41,21 +53,26 @@ function formatUnicodeRange(codepoints) {
     const cp = sorted[i];
     if (cp === end + 1) {
       end = cp;
+      continue;
+    }
+    let canBridge = smartBridge && sourceCodepoints && (cp - end <= 512) && isSafeCjkBridgeable(end) && isSafeCjkBridgeable(cp);
+    if (canBridge) {
+      for (let g = end + 1; g < cp; g++) {
+        if (sourceCodepoints.has(g) || !isSafeCjkBridgeable(g)) {
+          canBridge = false;
+          break;
+        }
+      }
+    }
+    if (canBridge) {
+      end = cp;
     } else {
-      parts.push(
-        start === end
-          ? `U+${start.toString(16).toUpperCase()}`
-          : `U+${start.toString(16).toUpperCase()}-${end.toString(16).toUpperCase()}`
-      );
+      parts.push(start === end ? `U+${hex(start)}` : `U+${hex(start)}-${hex(end)}`);
       start = cp;
       end = cp;
     }
   }
-  parts.push(
-    start === end
-      ? `U+${start.toString(16).toUpperCase()}`
-      : `U+${start.toString(16).toUpperCase()}-${end.toString(16).toUpperCase()}`
-  );
+  parts.push(start === end ? `U+${hex(start)}` : `U+${hex(start)}-${hex(end)}`);
   return parts.join(',');
 }
 
@@ -71,8 +88,10 @@ function parseFontFaceBlocks(cssText) {
     const fileName = path.basename(urlMatch[1]);
     const codepoints = parseUnicodeRange(rangeMatch[1]);
     if (codepoints.length === 0) continue;
+    const stemNum = Number.parseInt(path.basename(fileName, '.woff2'), 10);
     blocks.push({
       originalFile: fileName,
+      numericIndex: Number.isFinite(stemNum) ? stemNum : Infinity,
       codepoints,
       minCp: codepoints[0],
       maxCp: codepoints[codepoints.length - 1],
@@ -108,6 +127,9 @@ function optimizeCssAndAssets(options) {
     fontStyle = 'normal',
     fallbackCssRule = '',
     freqRankMap = null,
+    preserveInputOrder = false,
+    enableSmartRangeBridge = false,
+    sourceCodepoints = null,
   } = options;
 
   const cssPath = path.join(outDir, 'result.css');
@@ -126,22 +148,23 @@ function optimizeCssAndAssets(options) {
     block.priority = computeBlockPriority(block, freqRankMap);
   }
 
-  // Order: ASCII/punctuation base first, then high-frequency CJK tiers, then ascending Unicode tail
-  blocks.sort((a, b) => {
-    if (a.priority.group !== b.priority.group) return a.priority.group - b.priority.group;
-    if (a.priority.rank !== b.priority.rank) return a.priority.rank - b.priority.rank;
-    return a.minCp - b.minCp;
-  });
+  if (preserveInputOrder) {
+    blocks.sort((a, b) => a.numericIndex - b.numericIndex || a.minCp - b.minCp);
+  } else {
+    blocks.sort((a, b) => {
+      if (a.priority.group !== b.priority.group) return a.priority.group - b.priority.group;
+      if (a.priority.rank !== b.priority.rank) return a.priority.rank - b.priority.rank;
+      return a.minCp - b.minCp;
+    });
+  }
 
-  // Two-phase atomic rename to short base36 names (0.woff2 .. jd.woff2)
   const tempPaths = [];
   for (let i = 0; i < blocks.length; i++) {
     const srcPath = path.join(outDir, blocks[i].originalFile);
     if (!fs.existsSync(srcPath)) {
       throw new Error(`Referenced chunk file missing on disk: ${srcPath}`);
     }
-    const tmpName = `__v2_stage_${i}.woff2`;
-    const tmpPath = path.join(outDir, tmpName);
+    const tmpPath = path.join(outDir, `__v2_stage_${i}.woff2`);
     fs.renameSync(srcPath, tmpPath);
     tempPaths.push(tmpPath);
   }
@@ -158,14 +181,16 @@ function optimizeCssAndAssets(options) {
   }
 
   for (let i = 0; i < blocks.length; i++) {
-    const shortBase = i.toString(36);
-    const shortFile = `${shortBase}.woff2`;
+    const shortFile = `${i.toString(36)}.woff2`;
     const finalPath = path.join(outDir, shortFile);
     fs.renameSync(tempPaths[i], finalPath);
 
     const byteSize = fs.statSync(finalPath).size;
     totalWoff2Bytes += byteSize;
-    const mergedRange = formatUnicodeRange(blocks[i].codepoints);
+    const mergedRange = formatUnicodeRange(blocks[i].codepoints, {
+      smartBridge: enableSmartRangeBridge,
+      sourceCodepoints,
+    });
 
     const stylePart = cleanStyle && cleanStyle !== 'normal' ? `font-style:${cleanStyle};` : '';
     const weightPart = cleanWeight && cleanWeight !== '400' && cleanWeight !== 'normal' ? `font-weight:${cleanWeight};` : '';

@@ -5,9 +5,14 @@ const fs = require('fs-extra');
 const path = require('path');
 const yargs = require('yargs/yargs');
 const { hideBin } = require('yargs/helpers');
-const { buildV2FontPackage, resolveInputFontPath } = require('../build-v2-freq');
+const {
+  SUPPORTED_ALGOS,
+  DEFAULT_ALGO,
+  buildV2FontPackage,
+  resolveInputFontPath,
+} = require('../build-v2-freq');
 
-const ALLOWED_WAVES = new Set(['all', 'wave1-top5', 'wave1-top10']);
+const ALLOWED_WAVES = new Set(['all', 'wave1-top5', 'wave1-top10', 'wave1-live-top15']);
 const SLUG_RE = /^[a-z0-9_-]{1,64}$/;
 const WEIGHT_DIR_RE = /^[A-Za-z0-9_-]{1,32}$/;
 
@@ -19,6 +24,7 @@ const NAMED_TO_CSS_WEIGHT = {
   demilight: '350',
   normal: '400',
   regular: '400',
+  round: '400',
   book: '400',
   medium: '500',
   semibold: '600',
@@ -57,6 +63,14 @@ function resolveWeightPair(rawWeight) {
   };
 }
 
+function matchesWave(entryWave, requestedWave) {
+  const ew = String(entryWave || '').trim();
+  if (requestedWave === 'all' || requestedWave === 'wave1-live-top15') {
+    return true;
+  }
+  return ew === requestedWave;
+}
+
 function loadRolloutManifest(manifestPath) {
   const absPath = path.resolve(process.cwd(), manifestPath);
   if (!fs.existsSync(absPath)) {
@@ -72,12 +86,15 @@ function loadRolloutManifest(manifestPath) {
   return { absPath, host, urlPrefix, fonts };
 }
 
-function loadValidExistingManifest(pkgOutDir) {
+function loadValidExistingManifest(pkgOutDir, expectedAlgo = null) {
   const manifestPath = path.join(pkgOutDir, 'manifest-v2.json');
   if (!fs.existsSync(manifestPath)) return null;
   try {
     const manifest = fs.readJsonSync(manifestPath);
     if (!manifest || manifest.schemaVersion !== '2.0.0') return null;
+    if (expectedAlgo && manifest.sharding && manifest.sharding.algorithm && manifest.sharding.algorithm !== expectedAlgo) {
+      return null;
+    }
     const chunkCount = Number(manifest.sharding && manifest.sharding.chunkCount);
     if (!Number.isInteger(chunkCount) || chunkCount <= 0) return null;
     if (!manifest.compliance || manifest.compliance.lostCharCount !== 0) return null;
@@ -135,6 +152,7 @@ function buildSummaryRecord(item, manifest, status, stepElapsedMs) {
     cssWeight: item.cssWeight,
     wave: item.wave,
     vertical: item.vertical,
+    algorithm: manifest.sharding.algorithm || DEFAULT_ALGO,
     status,
     elapsedMs: stepElapsedMs,
     outRelDir: `${item.slug}/${item.weightDir}`,
@@ -170,8 +188,13 @@ async function runBatchBuildV2(options = {}) {
   const manifestArg = options.manifest || 'config/v2-rollout-wave1.json';
   const wave = String(options.wave || 'all').trim();
   if (!ALLOWED_WAVES.has(wave)) {
-    throw new Error(`Unsupported --wave "${wave}". Expected one of: all, wave1-top5, wave1-top10`);
+    throw new Error(`Unsupported --wave "${wave}". Expected one of: all, wave1-top5, wave1-top10, wave1-live-top15`);
   }
+  const algo = String(options.algo || DEFAULT_ALGO).trim().toLowerCase();
+  if (!SUPPORTED_ALGOS.includes(algo)) {
+    throw new Error(`Unsupported --algo "${options.algo}". Expected one of: ${SUPPORTED_ALGOS.join(', ')}`);
+  }
+  const explicitAlgoCheck = options.algo ? algo : null;
   const outRoot = path.resolve(process.cwd(), options.out || '/tmp/v2-batch-out');
   const resume = Boolean(options.resume);
   const chunkSize = Number(options.chunkSize || 35);
@@ -182,12 +205,10 @@ async function runBatchBuildV2(options = {}) {
 
   const loaded = loadRolloutManifest(manifestArg);
   let filtered = loaded.fonts
-    .filter((f) => wave === 'all' || String(f.wave || '').trim() === wave)
+    .filter((f) => matchesWave(f.wave, wave))
     .map((f, idx) => normalizeAndValidateEntry(f, idx));
 
-  if (limit !== null) {
-    filtered = filtered.slice(0, limit);
-  }
+  if (limit !== null) filtered = filtered.slice(0, limit);
   if (filtered.length === 0) {
     throw new Error(`No fonts matched wave="${wave}" in ${loaded.absPath}`);
   }
@@ -201,7 +222,7 @@ async function runBatchBuildV2(options = {}) {
   for (const item of filtered) {
     const pkgOutDir = path.join(outRoot, item.slug, item.weightDir);
     const stepStart = Date.now();
-    let pkgManifest = resume ? loadValidExistingManifest(pkgOutDir) : null;
+    let pkgManifest = resume ? loadValidExistingManifest(pkgOutDir, explicitAlgoCheck) : null;
     let status = 'resumed';
 
     if (!pkgManifest) {
@@ -213,6 +234,7 @@ async function runBatchBuildV2(options = {}) {
         family: item.family,
         weight: item.cssWeight,
         vertical: item.vertical,
+        algo,
         chunkSize,
         silent: options.silent !== false,
       });
@@ -234,7 +256,7 @@ async function runBatchBuildV2(options = {}) {
     if (!options.quiet) {
       const tag = status === 'resumed' ? 'SKIP' : 'OK';
       console.log(
-        `[${tag}] ${item.slug}/${item.weightDir}: chunks=${summary.chunkCount}, ` +
+        `[${tag}] ${item.slug}/${item.weightDir} (${summary.algorithm}): chunks=${summary.chunkCount}, ` +
         `woff2=${(summary.totalWoff2Bytes / 1024 / 1024).toFixed(2)}MB, ` +
         `gz=${(summary.css.gzipBytes / 1024).toFixed(2)}KB, ` +
         `br=${(summary.css.brotliBytes / 1024).toFixed(2)}KB, elapsed=${stepElapsed}ms`
@@ -244,6 +266,7 @@ async function runBatchBuildV2(options = {}) {
 
   const catalogManifest = {
     schemaVersion: '2.0.0',
+    algorithm: algo,
     generatedAt: new Date().toISOString(),
     manifestSource: path.basename(loaded.absPath),
     wave,
@@ -274,21 +297,16 @@ async function runBatchBuildV2(options = {}) {
   await fs.writeJson(catalogManifestPath, catalogManifest, { spaces: 2 });
   await fs.writeJson(warmManifestPath, warmManifest, { spaces: 2 });
 
-  return {
-    outRoot,
-    catalogManifestPath,
-    warmManifestPath,
-    catalogManifest,
-    warmManifest,
-  };
+  return { outRoot, catalogManifestPath, warmManifestPath, catalogManifest, warmManifest };
 }
 
 async function runCli() {
   const argv = yargs(hideBin(process.argv))
     .usage('Usage: node scripts/v2/batch-build-v2.js [options]')
     .option('manifest', { alias: 'm', type: 'string', default: 'config/v2-rollout-wave1.json', describe: 'Rollout manifest JSON path' })
-    .option('wave', { alias: 'w', type: 'string', default: 'all', describe: 'Target wave: all|wave1-top5|wave1-top10' })
+    .option('wave', { alias: 'w', type: 'string', default: 'all', describe: 'Target wave: all|wave1-top5|wave1-top10|wave1-live-top15' })
     .option('out', { alias: 'o', type: 'string', default: '/tmp/v2-batch-out', describe: 'Batch output directory' })
+    .option('algo', { alias: 'a', type: 'string', default: DEFAULT_ALGO, choices: SUPPORTED_ALGOS, describe: 'Sharding algorithm' })
     .option('resume', { alias: 'r', type: 'boolean', default: false, describe: 'Skip fonts with valid manifest-v2.json' })
     .option('limit', { alias: 'l', type: 'number', describe: 'Build at most N fonts' })
     .option('chunk-size', { type: 'number', default: 35, describe: 'Target WOFF2 chunk size in KB' })
@@ -299,7 +317,7 @@ async function runCli() {
   const res = await runBatchBuildV2(argv);
   const t = res.catalogManifest.totals;
   console.log(
-    `[BATCH-OK] fonts=${t.fontCount} (built=${t.builtCount}, resumed=${t.resumedCount}), ` +
+    `[BATCH-OK] algo=${res.catalogManifest.algorithm}, fonts=${t.fontCount} (built=${t.builtCount}, resumed=${t.resumedCount}), ` +
     `chunks=${t.totalChunks}, woff2=${(t.totalWoff2Bytes / 1024 / 1024).toFixed(2)}MB, ` +
     `compliant=${t.allCompliant}, elapsed=${t.elapsedMs}ms`
   );
@@ -313,6 +331,8 @@ if (require.main === module) {
 }
 
 module.exports = {
+  ALLOWED_WAVES,
+  matchesWave,
   resolveWeightPair,
   loadRolloutManifest,
   loadValidExistingManifest,

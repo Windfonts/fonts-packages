@@ -8,9 +8,15 @@ const { hideBin } = require('yargs/helpers');
 const { fontSplit } = require('cn-font-split');
 
 const { buildFreqSubsets } = require('./v2/freq-subsets');
+const { buildTaperSubsets } = require('./v2/algo-taper');
+const { buildCooccurSubsets } = require('./v2/algo-cooccur');
+const { buildParetoSubsets } = require('./v2/algo-pareto');
 const { computeMetricOverrides } = require('./v2/metric-override');
 const { optimizeCssAndAssets } = require('./v2/css-optimizer');
 const { prepareCompliantSourceFont, restoreAndVerifyCompliance } = require('./v2/compliance-check');
+
+const SUPPORTED_ALGOS = ['v3_pareto', 'v3_cooccur', 'v2_taper', 'v2_freq_flat'];
+const DEFAULT_ALGO = 'v3_pareto';
 
 const WEIGHT_MAP = {
   thin: '100',
@@ -60,6 +66,15 @@ function resolveInputFontPath(inputArg) {
   throw new Error(`Source font file not found: ${inputArg}`);
 }
 
+function buildSubsetsByAlgo(algo, fontBuffer, options = {}) {
+  const normalized = String(algo || DEFAULT_ALGO).trim().toLowerCase();
+  if (normalized === 'v3_pareto') return buildParetoSubsets(fontBuffer, options);
+  if (normalized === 'v3_cooccur') return buildCooccurSubsets(fontBuffer, options);
+  if (normalized === 'v2_taper') return buildTaperSubsets(fontBuffer, options);
+  if (normalized === 'v2_freq_flat') return buildFreqSubsets(fontBuffer, options);
+  throw new Error(`Unsupported sharding algorithm "${algo}". Expected one of: ${SUPPORTED_ALGOS.join(', ')}`);
+}
+
 async function cleanupSplitArtifacts(outDir) {
   for (const extra of ['index.proto', 'reporter.bin']) {
     const p = path.join(outDir, extra);
@@ -71,6 +86,10 @@ async function cleanupSplitArtifacts(outDir) {
 
 async function buildV2FontPackage(options) {
   const startTime = Date.now();
+  const algo = String(options.algo || DEFAULT_ALGO).trim().toLowerCase();
+  if (!SUPPORTED_ALGOS.includes(algo)) {
+    throw new Error(`Unsupported --algo "${options.algo}". Expected one of: ${SUPPORTED_ALGOS.join(', ')}`);
+  }
   const fontSlug = String(options.font || path.basename(path.dirname(options.input))).trim();
   const inputPath = resolveInputFontPath(options.input);
   const outDir = path.resolve(process.cwd(), options.out);
@@ -82,7 +101,6 @@ async function buildV2FontPackage(options) {
 
   await fs.emptyDir(outDir);
 
-  // 1. OpenType feature policy & OFL name extraction
   const prep = prepareCompliantSourceFont({
     inputPath,
     fontSlug,
@@ -90,28 +108,30 @@ async function buildV2FontPackage(options) {
     workDir: outDir,
   });
 
-  // 2. Frequency-clustered explicit subsets covering 100% of source cmap
-  const freqPlan = buildFreqSubsets(prep.preparedBuffer, {
+  const shardPlan = buildSubsetsByAlgo(algo, prep.preparedBuffer, {
     freqTablePath: options.freqTablePath,
+    cooccurCorpusPath: options.cooccurCorpusPath,
   });
 
-  // 3. Zero-jitter Metric Override computation against PingFang SC & Microsoft YaHei
   const metricOverride = computeMetricOverrides(prep.preparedBuffer, familyName);
 
-  // 4. Execute cn-font-split v7.3.0 with explicit frequency subsets
+  const effectiveChunkBytes = shardPlan.useExplicitFontFeature === false
+    ? Math.max(chunkSizeKb, 180) * 1024
+    : chunkSizeKb * 1024;
+
   await fontSplit({
     input: prep.preparedBuffer,
     outDir,
-    chunkSize: chunkSizeKb * 1024,
+    chunkSize: effectiveChunkBytes,
     autoSubset: false,
     languageAreas: false,
     subsetRemainChars: false,
-    fontFeature: true,
+    fontFeature: shardPlan.useExplicitFontFeature !== false,
     reduceMins: false,
     testHtml: false,
     reporter: false,
     silent: Boolean(options.silent !== false),
-    subsets: freqPlan.subsets,
+    subsets: shardPlan.subsets,
     renameOutputFont: '[index].[ext]',
     css: {
       fontFamily: familyName,
@@ -127,27 +147,27 @@ async function buildV2FontPackage(options) {
 
   await cleanupSplitArtifacts(outDir);
 
-  // 5. Base36 chunk rename, CSS minification, fallback injection & Gzip/Brotli pre-compression
   const cssStats = optimizeCssAndAssets({
     outDir,
     familyName,
     fontWeight,
     fontStyle,
     fallbackCssRule: metricOverride.cssRule,
-    freqRankMap: freqPlan.freqRankMap,
+    freqRankMap: shardPlan.freqRankMap,
+    preserveInputOrder: Boolean(shardPlan.preserveInputOrder),
+    enableSmartRangeBridge: Boolean(shardPlan.enableSmartRangeBridge),
+    sourceCodepoints: shardPlan.sourceCodepoints,
   });
 
-  // 6. Restore stripped OFL Name IDs (13/14) & full WOFF2/CSS zero-loss compliance verification
   const compliance = await restoreAndVerifyCompliance({
     outDir,
-    sourceCodepoints: freqPlan.sourceCodepoints,
+    sourceCodepoints: shardPlan.sourceCodepoints,
     sourceRequiredNameIds: prep.sourceRequiredNameIds,
     sourceFeatures: prep.sourceFeatures,
     policy: prep.policy,
     cleanNameBuf: prep.cleanNameBuf,
   });
 
-  // Refresh exact final disk sizes after OFL name restoration
   for (const item of cssStats.chunks) {
     item.bytes = fs.statSync(path.join(outDir, item.file)).size;
   }
@@ -155,7 +175,7 @@ async function buildV2FontPackage(options) {
   const elapsedMs = Date.now() - startTime;
   const manifest = {
     schemaVersion: '2.0.0',
-    pipeline: 'windfonts-v2-freq',
+    pipeline: `windfonts-${algo.replace(/_/g, '-')}`,
     generatedAt: new Date().toISOString(),
     elapsedMs,
     font: {
@@ -168,12 +188,13 @@ async function buildV2FontPackage(options) {
       sourceBytes: fs.statSync(inputPath).size,
     },
     sharding: {
+      algorithm: algo,
       targetChunkSizeKb: chunkSizeKb,
       chunkCount: cssStats.chunkCount,
       totalWoff2Bytes: compliance.totalWoff2Bytes,
       avgChunkBytes: Math.round(compliance.totalWoff2Bytes / cssStats.chunkCount),
       topWarmupFiles: cssStats.topWarmupFiles,
-      subsetStats: freqPlan.stats,
+      subsetStats: shardPlan.stats,
     },
     css: {
       rawBeforeOptBytes: cssStats.rawCssBytes,
@@ -211,6 +232,7 @@ async function runCli() {
     .option('family', { alias: 'f', type: 'string', describe: 'CSS font-family name' })
     .option('weight', { alias: 'w', type: 'string', describe: 'CSS font-weight value' })
     .option('style', { alias: 's', type: 'string', default: 'normal', describe: 'CSS font-style value' })
+    .option('algo', { alias: 'a', type: 'string', default: DEFAULT_ALGO, choices: SUPPORTED_ALGOS, describe: 'Sharding algorithm' })
     .option('chunk-size', { type: 'number', default: 35, describe: 'Target WOFF2 chunk size in KB' })
     .option('vertical', { type: 'boolean', default: false, describe: 'Preserve vertical layout features (vert/vrt2)' })
     .strict()
@@ -224,6 +246,7 @@ async function runCli() {
     family: argv.family,
     weight: argv.weight,
     style: argv.style,
+    algo: argv.algo,
     chunkSize: argv.chunkSize,
     vertical: argv.vertical,
     silent: true,
@@ -231,7 +254,7 @@ async function runCli() {
 
   const m = res.manifest;
   console.log(
-    `[OK] ${m.font.slug} (${m.compliance.layoutMode}): chunks=${m.sharding.chunkCount}, ` +
+    `[OK] ${m.font.slug} (${m.sharding.algorithm}, ${m.compliance.layoutMode}): chunks=${m.sharding.chunkCount}, ` +
     `woff2=${(m.sharding.totalWoff2Bytes / 1024 / 1024).toFixed(2)}MB, ` +
     `css=${(m.css.minifiedBytes / 1024).toFixed(2)}KB, ` +
     `gz=${(m.css.gzipBytes / 1024).toFixed(2)}KB, ` +
@@ -249,6 +272,10 @@ if (require.main === module) {
 }
 
 module.exports = {
+  SUPPORTED_ALGOS,
+  DEFAULT_ALGO,
+  inferFontWeight,
+  buildSubsetsByAlgo,
   buildV2FontPackage,
   resolveInputFontPath,
 };

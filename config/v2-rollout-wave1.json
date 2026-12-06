@@ -1,6 +1,6 @@
 {
   "schemaVersion": "2.0.0",
-  "description": "WindFonts v2 Top 10 offline batch rollout manifest",
+  "description": "WindFonts v2/v3 rollout manifest (wave1-top5 + wave1-top10 + wave1-live-top15 covering 96.8% live organic bandwidth)",
   "host": "cn.windfonts.com",
   "urlPrefix": "/v2",
   "ossPrefix": "wenfeng/fonts-v2/",
@@ -94,6 +94,51 @@
       "weight": "Regular",
       "vertical": true,
       "wave": "wave1-top10"
+    },
+    {
+      "slug": "almmsht",
+      "name": "阿里妈妈数黑体",
+      "input": "./fonts/Almmsht/Bold.ttf",
+      "family": "wenfeng-almmsht",
+      "weight": "Bold",
+      "vertical": false,
+      "wave": "wave1-live-top15"
+    },
+    {
+      "slug": "zyytrhr",
+      "name": "资源圆体 CN",
+      "input": "./fonts/zyytrhr/Regular.ttf",
+      "family": "wenfeng-zyytrhr",
+      "weight": "Regular",
+      "vertical": false,
+      "wave": "wave1-live-top15"
+    },
+    {
+      "slug": "hctyt",
+      "name": "寒蝉团圆体",
+      "input": "./fonts/Hctyt/Round.ttf",
+      "family": "wenfeng-hctyt",
+      "weight": "Round",
+      "vertical": false,
+      "wave": "wave1-live-top15"
+    },
+    {
+      "slug": "hcdht",
+      "name": "寒蝉端黑体",
+      "input": "./fonts/Hcdht/Black.ttf",
+      "family": "wenfeng-hcdht",
+      "weight": "Black",
+      "vertical": false,
+      "wave": "wave1-live-top15"
+    },
+    {
+      "slug": "mkwxy",
+      "name": "猫啃忘形圆",
+      "input": "./fonts/Mkwxy/Regular.ttf",
+      "family": "wenfeng-mkwxy",
+      "weight": "Regular",
+      "vertical": false,
+      "wave": "wave1-live-top15"
     }
   ]
 }
