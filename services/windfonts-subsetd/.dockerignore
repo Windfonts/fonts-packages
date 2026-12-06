@@ -1,0 +1,9 @@
+/target
+/cache-disk
+/bench
+/tests
+__pycache__/
+*.pyc
+.DS_Store
+*.profraw
+deploy/.env

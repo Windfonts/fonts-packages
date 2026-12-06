@@ -1,0 +1,54 @@
+[Unit]
+Description=WindFonts Edge Precision Font Subsetting Service
+Documentation=https://windfonts.com/
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=subsetd
+Group=subsetd
+WorkingDirectory=/var/cache/windfonts-subsetd
+CacheDirectory=windfonts-subsetd
+CacheDirectoryMode=0750
+
+# Bare-metal host mode: bind strictly to 127.0.0.1 loopback for local OpenResty
+Environment=SUBSETD_BIND_ADDR=127.0.0.1:18991
+Environment=SUBSETD_CATALOG_PATH=/etc/windfonts-subsetd/catalog.json
+Environment=SUBSETD_DISK_CACHE_DIR=/var/cache/windfonts-subsetd
+Environment=SUBSETD_DISK_CACHE_MAX_BYTES=2147483648
+Environment=SUBSETD_MEM_CACHE_MAX_BYTES=268435456
+Environment=SUBSETD_MEM_CACHE_MAX_ENTRIES=4096
+Environment=MAX_UNIQUE_CHARS=300
+Environment=RUST_LOG=windfonts_subsetd=info
+EnvironmentFile=-/etc/windfonts-subsetd/subsetd.env
+
+ExecStart=/usr/local/bin/windfonts-subsetd
+Restart=on-failure
+RestartSec=3s
+TimeoutStopSec=15s
+
+# Resource boundaries
+MemoryMax=1G
+CPUQuota=200%
+TasksMax=256
+LimitNOFILE=65536
+
+# Systemd filesystem and privilege hardening
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+NoNewPrivileges=true
+RestrictSUIDSGID=true
+LockPersonality=true
+RestrictRealtime=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+ReadOnlyPaths=/data/fonts /etc/windfonts-subsetd
+ReadWritePaths=/var/cache/windfonts-subsetd
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,61 @@
+services:
+  windfonts-subsetd:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    image: windfonts-subsetd:0.1.0
+    container_name: windfonts-subsetd
+    restart: unless-stopped
+    user: "10001:10001"
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=32m
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    # Strictly bind host loopback 127.0.0.1 for local OpenResty reverse proxy; never expose 0.0.0.0
+    ports:
+      - "127.0.0.1:${SUBSETD_HOST_PORT:-18991}:18991"
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      SUBSETD_BIND_ADDR: "0.0.0.0:18991"
+      SUBSETD_CATALOG_PATH: "/etc/windfonts-subsetd/catalog.json"
+      MAX_UNIQUE_CHARS: "${MAX_UNIQUE_CHARS:-300}"
+      SUBSETD_HMAC_SECRET: "${SUBSETD_HMAC_SECRET:-}"
+      SUBSETD_RATE_LIMIT_RPS: "${SUBSETD_RATE_LIMIT_RPS:-20.0}"
+      SUBSETD_RATE_LIMIT_BURST: "${SUBSETD_RATE_LIMIT_BURST:-40.0}"
+      SUBSETD_MEM_CACHE_MAX_BYTES: "${SUBSETD_MEM_CACHE_MAX_BYTES:-268435456}"
+      SUBSETD_MEM_CACHE_MAX_ENTRIES: "${SUBSETD_MEM_CACHE_MAX_ENTRIES:-4096}"
+      SUBSETD_DISK_CACHE_DIR: "/var/cache/windfonts-subsetd"
+      SUBSETD_DISK_CACHE_MAX_BYTES: "${SUBSETD_DISK_CACHE_MAX_BYTES:-2147483648}"
+      SUBSETD_WOFF2_QUALITY: "${SUBSETD_WOFF2_QUALITY:-5}"
+      SUBSETD_WORKER_CONCURRENCY: "${SUBSETD_WORKER_CONCURRENCY:-2}"
+      RUST_LOG: "${RUST_LOG:-windfonts_subsetd=info}"
+    volumes:
+      - "${HOST_FONTS_DIR:-/srv/windfonts/fonts}:/data/fonts:ro"
+      - "${HOST_CATALOG_PATH:-/etc/windfonts-subsetd/catalog.json}:/etc/windfonts-subsetd/catalog.json:ro"
+      - "subsetd-cache:/var/cache/windfonts-subsetd:rw"
+    deploy:
+      resources:
+        limits:
+          cpus: "2.0"
+          memory: 1G
+          pids: 256
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:18991/healthz"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
+
+volumes:
+  subsetd-cache:
+    name: windfonts-subsetd-cache
