@@ -6,6 +6,8 @@ use std::io::Read;
 use std::net::SocketAddr;
 use std::path::{Component, Path, PathBuf};
 
+pub const DEFAULT_WOFF2_QUALITY: usize = 9;
+
 #[derive(Debug, Clone)]
 pub struct ServerConfig {
     pub bind_addr: SocketAddr,
@@ -20,6 +22,7 @@ pub struct ServerConfig {
     pub disk_cache_max_bytes: u64,
     pub woff2_quality: usize,
     pub worker_concurrency: usize,
+    pub shutdown_timeout_secs: u64,
 }
 
 impl Default for ServerConfig {
@@ -39,8 +42,9 @@ impl Default for ServerConfig {
             mem_cache_max_entries: 4096,
             disk_cache_dir: None,
             disk_cache_max_bytes: 2 * 1024 * 1024 * 1024,
-            woff2_quality: 5,
+            woff2_quality: DEFAULT_WOFF2_QUALITY,
             worker_concurrency: workers,
+            shutdown_timeout_secs: 15,
         }
     }
 }
@@ -108,6 +112,14 @@ impl ServerConfig {
                 cfg.disk_cache_dir = Some(PathBuf::from(trimmed));
             }
         }
+        if let Ok(val) = env::var("SUBSETD_DISK_CACHE_MAX_MB") {
+            let mb: u64 = val
+                .parse()
+                .map_err(|e| format!("invalid SUBSETD_DISK_CACHE_MAX_MB: {e}"))?;
+            cfg.disk_cache_max_bytes = mb
+                .checked_mul(1024 * 1024)
+                .ok_or_else(|| "SUBSETD_DISK_CACHE_MAX_MB overflow".to_string())?;
+        }
         if let Ok(val) = env::var("SUBSETD_DISK_CACHE_MAX_BYTES") {
             cfg.disk_cache_max_bytes = val
                 .parse()
@@ -124,6 +136,12 @@ impl ServerConfig {
                 .parse()
                 .map_err(|e| format!("invalid SUBSETD_WORKER_CONCURRENCY: {e}"))?;
             cfg.worker_concurrency = w.clamp(1, 64);
+        }
+        if let Ok(val) = env::var("SUBSETD_SHUTDOWN_TIMEOUT_SECS") {
+            let secs: u64 = val
+                .parse()
+                .map_err(|e| format!("invalid SUBSETD_SHUTDOWN_TIMEOUT_SECS: {e}"))?;
+            cfg.shutdown_timeout_secs = secs.clamp(1, 300);
         }
 
         Ok(cfg)

@@ -1,12 +1,18 @@
 use crate::auth::{extract_client_ip, unix_now, verify_hmac_request, IpRateLimiter};
-use crate::cache::{CacheHitKind, TwoTierCache};
+use crate::cache::TwoTierCache;
 use crate::canonical::{canonicalize_text, parse_query_map, sanitize_css_family, CanonicalSubset};
 use crate::config::{is_valid_font_id, ServerConfig};
+pub use crate::http_proto::serve_with_graceful_shutdown;
+use crate::http_proto::{
+    build_not_modified_response, build_subset_ok_response, compute_strong_etag,
+    handle_cors_preflight, if_none_match_matches, json_error, json_fallback_error,
+    rate_limit_error,
+};
 use crate::metrics::Metrics;
 use crate::subsetter::FontEngine;
 use axum::body::Body;
 use axum::extract::{ConnectInfo, Path, Request, State};
-use axum::http::{header, HeaderMap, HeaderValue, StatusCode, Uri};
+use axum::http::{header, HeaderMap, Method, StatusCode, Uri};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
@@ -31,8 +37,14 @@ pub fn build_router(state: AppState) -> Router {
     Router::new()
         .route("/healthz", get(handle_healthz))
         .route("/metrics", get(handle_metrics))
-        .route("/subset/:font_id/css", get(handle_subset_css))
-        .route("/subset/:target", get(handle_subset_woff2))
+        .route(
+            "/subset/:font_id/css",
+            get(handle_subset_css).options(handle_cors_preflight),
+        )
+        .route(
+            "/subset/:target",
+            get(handle_subset_woff2).options(handle_cors_preflight),
+        )
         .layer(middleware::from_fn_with_state(state.clone(), guard_raw_path))
         .with_state(state)
 }
@@ -57,30 +69,44 @@ async fn guard_raw_path(State(state): State<AppState>, req: Request, next: Next)
 async fn handle_healthz(State(state): State<AppState>) -> impl IntoResponse {
     let (entries, bytes, disk_bytes) = state.cache.stats();
     Json(json!({
-        "status": "ok", "loaded_fonts": state.engine.catalog_count(),
+        "status": "ok",
+        "loaded_fonts": state.engine.catalog_count(),
         "preprocessed_fonts": state.engine.preprocessed_count(),
-        "cache_entries": entries, "cache_bytes": bytes,
-        "disk_cache_bytes": disk_bytes, "hmac_enabled": state.config.hmac_secret.is_some(),
+        "woff2_quality": state.engine.woff2_quality(),
+        "cache_entries": entries,
+        "cache_bytes": bytes,
+        "disk_cache_entries": state.cache.disk_entries(),
+        "disk_cache_bytes": disk_bytes,
+        "hmac_enabled": state.config.hmac_secret.is_some(),
     }))
 }
 
 async fn handle_metrics(State(state): State<AppState>) -> Response {
     let (entries, bytes, disk_bytes) = state.cache.stats();
-    let body = state.metrics.render_prometheus(state.engine.catalog_count(), entries, bytes, disk_bytes);
+    let body = state.metrics.render_prometheus(
+        state.engine.catalog_count(),
+        entries,
+        bytes,
+        disk_bytes,
+        state.cache.disk_evictions_total(),
+    );
     Response::builder()
         .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, "text/plain; version=0.0.4; charset=utf-8")
+        .header(header::CACHE_CONTROL, "no-store")
         .body(Body::from(body))
         .expect("valid metrics response")
 }
 
 async fn handle_subset_woff2(
     State(state): State<AppState>,
+    method: Method,
     peer: Option<ConnectInfo<SocketAddr>>,
     headers: HeaderMap,
     Path(target): Path<String>,
     uri: Uri,
 ) -> Response {
+    let started = Instant::now();
     state.metrics.inc_request();
     if let Err(resp) = check_rate_limit(&state, &headers, peer.map(|c| c.0)) {
         return resp;
@@ -94,24 +120,18 @@ async fn handle_subset_woff2(
         Err(resp) => return resp,
     };
 
-    if headers
-        .get(header::IF_NONE_MATCH)
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|inm| inm.trim() == validated.canonical.etag)
-    {
-        state.metrics.inc_cache_hit(false);
-        return build_subset_headers(
-            StatusCode::NOT_MODIFIED,
-            "font/woff2",
+    if if_none_match_matches(&headers, &validated.canonical.etag) {
+        state.metrics.inc_not_modified();
+        let elapsed_us = started.elapsed().as_micros() as u64;
+        state.metrics.record_http_duration(elapsed_us);
+        return build_not_modified_response(
             &validated.canonical.etag,
             validated.canonical.codepoints.len(),
-            "HIT",
-            0.01,
-            Body::empty(),
+            elapsed_us as f64 / 1000.0,
+            false,
         );
     }
 
-    let started = Instant::now();
     let engine = state.engine.clone();
     let metrics = state.metrics.clone();
     let fid = font_id.to_string();
@@ -130,18 +150,24 @@ async fn handle_subset_woff2(
 
     match result {
         Ok((woff2_bytes, hit_kind)) => {
-            match hit_kind {
-                CacheHitKind::Hit { coalesced } => state.metrics.inc_cache_hit(coalesced),
-                CacheHitKind::Miss => state.metrics.inc_cache_miss(),
-            }
-            build_subset_headers(
-                StatusCode::OK,
+            state.metrics.record_cache_outcome(hit_kind);
+            let elapsed_us = started.elapsed().as_micros() as u64;
+            state.metrics.record_http_duration(elapsed_us);
+            let len = woff2_bytes.len();
+            let body = if method == Method::HEAD {
+                Body::empty()
+            } else {
+                Body::from(woff2_bytes)
+            };
+            build_subset_ok_response(
                 "font/woff2",
                 &validated.canonical.etag,
                 validated.canonical.codepoints.len(),
                 hit_kind.header_value(),
-                started.elapsed().as_secs_f64() * 1000.0,
-                Body::from(woff2_bytes),
+                elapsed_us as f64 / 1000.0,
+                len,
+                false,
+                body,
             )
         }
         Err(err) => {
@@ -154,13 +180,14 @@ async fn handle_subset_woff2(
 
 async fn handle_subset_css(
     State(state): State<AppState>,
+    method: Method,
     peer: Option<ConnectInfo<SocketAddr>>,
     headers: HeaderMap,
     Path(font_id): Path<String>,
     uri: Uri,
 ) -> Response {
-    state.metrics.inc_request();
     let started = Instant::now();
+    state.metrics.inc_request();
     if let Err(resp) = check_rate_limit(&state, &headers, peer.map(|c| c.0)) {
         return resp;
     }
@@ -195,14 +222,37 @@ async fn handle_subset_css(
         "{CSS_LICENSE_COMMENT}\n@font-face{{font-family:\"{safe_family}\";src:url(\"/subset/{font_id}.woff2?{q}\") format(\"woff2\");font-display:swap;unicode-range:{};}}\n",
         validated.canonical.unicode_range
     );
-    build_subset_headers(
-        StatusCode::OK,
+    let css_etag = compute_strong_etag(css.as_bytes());
+
+    if if_none_match_matches(&headers, &css_etag) {
+        state.metrics.inc_not_modified();
+        let elapsed_us = started.elapsed().as_micros() as u64;
+        state.metrics.record_http_duration(elapsed_us);
+        return build_not_modified_response(
+            &css_etag,
+            validated.canonical.codepoints.len(),
+            elapsed_us as f64 / 1000.0,
+            true,
+        );
+    }
+
+    let elapsed_us = started.elapsed().as_micros() as u64;
+    state.metrics.record_http_duration(elapsed_us);
+    let css_len = css.len();
+    let body = if method == Method::HEAD {
+        Body::empty()
+    } else {
+        Body::from(css)
+    };
+    build_subset_ok_response(
         "text/css; charset=utf-8",
-        &validated.canonical.etag,
+        &css_etag,
         validated.canonical.codepoints.len(),
         "HIT",
-        started.elapsed().as_secs_f64() * 1000.0,
-        Body::from(css),
+        elapsed_us as f64 / 1000.0,
+        css_len,
+        true,
+        body,
     )
 }
 
@@ -220,23 +270,10 @@ fn check_rate_limit(
     peer: Option<SocketAddr>,
 ) -> Result<(), Response> {
     let ip = extract_client_ip(headers, peer);
-    let Err(retry_secs) = state.limiter.check(ip) else {
-        return Ok(());
-    };
-    state.metrics.inc_429();
-    let body = serde_json::to_string(&json!({
-        "error": "rate_limited",
-        "message": "rate limit exceeded; fallback to static slices or retry later",
-        "retry_after": retry_secs,
-    }))
-    .unwrap_or_default();
-    Err(Response::builder()
-        .status(StatusCode::TOO_MANY_REQUESTS)
-        .header(header::CONTENT_TYPE, "application/json; charset=utf-8")
-        .header(header::RETRY_AFTER, retry_secs.to_string())
-        .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
-        .body(Body::from(body))
-        .expect("valid 429 response"))
+    state.limiter.check(ip).map_err(|retry_secs| {
+        state.metrics.inc_429();
+        rate_limit_error(retry_secs)
+    })
 }
 
 fn validate_subset_params(
@@ -270,19 +307,12 @@ fn validate_subset_params(
     let canonical = canonicalize_text(font_id, text, vertical, state.config.max_unique_chars)
         .map_err(|err| {
             state.metrics.inc_400();
-            let body = serde_json::to_string(&json!({
-                "error": err.code(),
-                "message": err.message(),
-                "fallback": "static_slices",
-                "max_unique_chars": state.config.max_unique_chars,
-            }))
-            .unwrap_or_default();
-            Response::builder()
-                .status(StatusCode::BAD_REQUEST)
-                .header(header::CONTENT_TYPE, "application/json; charset=utf-8")
-                .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
-                .body(Body::from(body))
-                .expect("valid 400 response")
+            json_fallback_error(
+                StatusCode::BAD_REQUEST,
+                err.code(),
+                err.message(),
+                state.config.max_unique_chars,
+            )
         })?;
 
     verify_hmac_request(
@@ -305,45 +335,4 @@ fn validate_subset_params(
         sig: params.get("sig").cloned(),
         exp,
     })
-}
-
-fn build_subset_headers(
-    status: StatusCode,
-    content_type: &'static str,
-    etag: &str,
-    char_count: usize,
-    cache_status: &'static str,
-    elapsed_ms: f64,
-    body: Body,
-) -> Response {
-    let mut resp = Response::new(body);
-    *resp.status_mut() = status;
-    let h = resp.headers_mut();
-    h.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
-    h.insert(
-        header::CACHE_CONTROL,
-        HeaderValue::from_static("public, max-age=31536000, immutable"),
-    );
-    h.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, HeaderValue::from_static("*"));
-    if let Ok(v) = HeaderValue::from_str(etag) {
-        h.insert(header::ETAG, v);
-    }
-    if let Ok(v) = HeaderValue::from_str(&char_count.to_string()) {
-        h.insert("x-subset-chars", v);
-    }
-    h.insert("x-subset-cache", HeaderValue::from_static(cache_status));
-    if let Ok(v) = HeaderValue::from_str(&format!("{elapsed_ms:.2}")) {
-        h.insert("x-subset-ms", v);
-    }
-    resp
-}
-
-fn json_error(status: StatusCode, code: &str, message: &str) -> Response {
-    let body = serde_json::to_string(&json!({ "error": code, "message": message })).unwrap_or_default();
-    Response::builder()
-        .status(status)
-        .header(header::CONTENT_TYPE, "application/json; charset=utf-8")
-        .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
-        .body(Body::from(body))
-        .expect("valid error response")
 }

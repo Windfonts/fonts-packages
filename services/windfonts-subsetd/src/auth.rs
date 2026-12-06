@@ -74,7 +74,10 @@ pub fn verify_hmac_request(
         }
     }
 
-    let raw_sig = sig.map(str::trim).filter(|s| !s.is_empty()).ok_or(AuthError::MissingSignature)?;
+    let raw_sig = sig
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or(AuthError::MissingSignature)?;
     let sig_bytes = hex::decode(raw_sig).map_err(|_| AuthError::InvalidSignature)?;
     if sig_bytes.len() != 32 {
         return Err(AuthError::InvalidSignature);
@@ -88,6 +91,13 @@ pub fn verify_hmac_request(
     if canonical.compact_hex != canonical.sorted_hex {
         let compat_payload = canonical_hmac_payload(font_id, &canonical.compact_hex, exp);
         if verify_tag(secret_bytes, compat_payload.as_bytes(), &sig_bytes) {
+            return Ok(());
+        }
+    }
+
+    if canonical.legacy_sorted_hex != canonical.sorted_hex {
+        let legacy_payload = canonical_hmac_payload(font_id, &canonical.legacy_sorted_hex, exp);
+        if verify_tag(secret_bytes, legacy_payload.as_bytes(), &sig_bytes) {
             return Ok(());
         }
     }
@@ -193,16 +203,28 @@ mod tests {
     use crate::canonical::canonicalize_text;
 
     #[test]
-    fn hmac_valid_expired_and_tampered() {
+    fn hmac_valid_legacy_nbsp_expired_and_tampered() {
         let secret = b"test-edge-hmac-key";
-        let sub = canonicalize_text("syhtcn", "文风2026", false, 300).unwrap();
-        let sig = compute_hmac_hex(secret, "syhtcn", &sub.sorted_hex, Some(2_000_000_000));
+        let sub = canonicalize_text("syhtcn", "文风\u{00A0}\u{200B}2026", false, 300).unwrap();
+        let norm_sig = compute_hmac_hex(secret, "syhtcn", &sub.sorted_hex, Some(2_000_000_000));
+        let legacy_sig =
+            compute_hmac_hex(secret, "syhtcn", &sub.legacy_sorted_hex, Some(2_000_000_000));
 
         assert!(verify_hmac_request(
             Some(secret),
             "syhtcn",
             &sub,
-            Some(&sig),
+            Some(&norm_sig),
+            Some(2_000_000_000),
+            1_900_000_000
+        )
+        .is_ok());
+
+        assert!(verify_hmac_request(
+            Some(secret),
+            "syhtcn",
+            &sub,
+            Some(&legacy_sig),
             Some(2_000_000_000),
             1_900_000_000
         )
@@ -213,20 +235,20 @@ mod tests {
                 Some(secret),
                 "syhtcn",
                 &sub,
-                Some(&sig),
+                Some(&norm_sig),
                 Some(2_000_000_000),
                 2_000_000_001
             ),
             Err(AuthError::ExpiredSignature)
         );
 
-        let tampered = canonicalize_text("syhtcn", "文风2027", false, 300).unwrap();
+        let tampered = canonicalize_text("syhtcn", "文风 2027", false, 300).unwrap();
         assert_eq!(
             verify_hmac_request(
                 Some(secret),
                 "syhtcn",
                 &tampered,
-                Some(&sig),
+                Some(&norm_sig),
                 Some(2_000_000_000),
                 1_900_000_000
             ),

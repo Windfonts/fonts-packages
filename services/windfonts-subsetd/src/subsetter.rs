@@ -1,11 +1,15 @@
 use crate::config::FontSpec;
 use bytes::Bytes;
 use parking_lot::Mutex;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::HashMap;
 use std::ffi::{c_char, c_uint, CString};
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
 use tokio::sync::Semaphore;
+
+#[path = "subsetter_inspect.rs"]
+mod inspect;
+pub use inspect::{inspect_woff2, Woff2Inspection};
 
 #[repr(C)]
 struct HbBlob(u8);
@@ -21,6 +25,15 @@ const HB_SUBSET_SETS_NAME_ID: c_uint = 4;
 const HB_SUBSET_SETS_LAYOUT_FEATURE_TAG: c_uint = 6;
 
 pub const OFL_NAME_IDS: [u32; 8] = [0, 1, 2, 4, 5, 6, 13, 14];
+
+pub const HORIZONTAL_LAYOUT_FEATURES: [&[u8; 4]; 18] = [
+    b"kern", b"liga", b"clig", b"calt", b"ccmp", b"locl", b"mark", b"mkmk", b"palt", b"halt",
+    b"chws", b"tnum", b"pnum", b"lnum", b"onum", b"zero", b"case", b"cpsp",
+];
+
+pub const VERTICAL_LAYOUT_FEATURES: [&[u8; 4]; 8] = [
+    b"vert", b"vrt2", b"vpal", b"vhal", b"vkna", b"vchw", b"vkrn", b"valt",
+];
 
 const fn hb_tag(tag: &[u8; 4]) -> u32 {
     ((tag[0] as u32) << 24) | ((tag[1] as u32) << 16) | ((tag[2] as u32) << 8) | (tag[3] as u32)
@@ -126,17 +139,21 @@ impl PreprocessedFace {
             }
 
             let feat_set = hb_subset_input_set(input, HB_SUBSET_SETS_LAYOUT_FEATURE_TAG);
-            hb_set_add(feat_set, hb_tag(b"kern"));
-            hb_set_add(feat_set, hb_tag(b"palt"));
+            for tag in HORIZONTAL_LAYOUT_FEATURES {
+                hb_set_add(feat_set, hb_tag(tag));
+            }
+
+            let drop_set = hb_subset_input_set(input, HB_SUBSET_SETS_DROP_TABLE_TAG);
+            hb_set_add(drop_set, hb_tag(b"DSIG"));
+
             if vertical {
-                for tag in [b"vert", b"vrt2", b"vpal", b"vhal"] {
+                for tag in VERTICAL_LAYOUT_FEATURES {
                     hb_set_add(feat_set, hb_tag(tag));
                 }
             } else {
-                for tag in [b"vert", b"vrt2", b"vpal", b"vhal", b"vkna"] {
+                for tag in VERTICAL_LAYOUT_FEATURES {
                     hb_set_del(feat_set, hb_tag(tag));
                 }
-                let drop_set = hb_subset_input_set(input, HB_SUBSET_SETS_DROP_TABLE_TAG);
                 for tag in [b"vhea", b"vmtx", b"VORG"] {
                     hb_set_add(drop_set, hb_tag(tag));
                 }
@@ -209,12 +226,16 @@ impl FontEngine {
         Ok(Self {
             fonts,
             semaphore: Arc::new(Semaphore::new(worker_concurrency.max(1))),
-            woff2_quality,
+            woff2_quality: woff2_quality.clamp(1, 11),
         })
     }
 
     pub fn catalog_count(&self) -> usize {
         self.fonts.len()
+    }
+
+    pub fn woff2_quality(&self) -> usize {
+        self.woff2_quality
     }
 
     pub fn preprocessed_count(&self) -> usize {
@@ -259,70 +280,4 @@ impl FontEngine {
         .await
         .map_err(|e| format!("subset worker panicked: {e}"))?
     }
-}
-
-#[derive(Debug, Clone)]
-pub struct Woff2Inspection {
-    pub sfnt_size: usize,
-    pub tables: BTreeSet<String>,
-    pub name_ids: BTreeSet<u16>,
-    pub layout_features: BTreeSet<String>,
-}
-
-pub fn inspect_woff2(woff2_bytes: &[u8]) -> Result<Woff2Inspection, String> {
-    if woff2_bytes.len() < 4 || &woff2_bytes[..4] != b"wOF2" {
-        return Err("missing wOF2 header".to_string());
-    }
-    let sfnt = woff::version2::decompress(woff2_bytes)
-        .ok_or_else(|| "woff2 decompress failed".to_string())?;
-    if sfnt.len() < 12 {
-        return Err("decompressed SFNT too short".to_string());
-    }
-    let num_tables = u16::from_be_bytes([sfnt[4], sfnt[5]]) as usize;
-    let mut tables = BTreeSet::new();
-    let mut name_ids = BTreeSet::new();
-    let mut layout_features = BTreeSet::new();
-
-    for i in 0..num_tables {
-        let rec = 12 + i * 16;
-        if rec + 16 > sfnt.len() {
-            break;
-        }
-        let tag = String::from_utf8_lossy(&sfnt[rec..rec + 4]).to_string();
-        let offset = u32::from_be_bytes(sfnt[rec + 8..rec + 12].try_into().unwrap()) as usize;
-        let length = u32::from_be_bytes(sfnt[rec + 12..rec + 16].try_into().unwrap()) as usize;
-        if offset + length > sfnt.len() {
-            continue;
-        }
-        let slice = &sfnt[offset..offset + length];
-        if tag == "name" && slice.len() >= 6 {
-            let count = u16::from_be_bytes([slice[2], slice[3]]) as usize;
-            for n in 0..count {
-                let nr = 6 + n * 12;
-                if nr + 12 <= slice.len() {
-                    name_ids.insert(u16::from_be_bytes([slice[nr + 6], slice[nr + 7]]));
-                }
-            }
-        } else if (tag == "GSUB" || tag == "GPOS") && slice.len() >= 10 {
-            let feat_off = u16::from_be_bytes([slice[6], slice[7]]) as usize;
-            if feat_off + 2 <= slice.len() {
-                let fcount = u16::from_be_bytes([slice[feat_off], slice[feat_off + 1]]) as usize;
-                for f in 0..fcount {
-                    let fr = feat_off + 2 + f * 6;
-                    if fr + 6 <= slice.len() {
-                        layout_features
-                            .insert(String::from_utf8_lossy(&slice[fr..fr + 4]).to_string());
-                    }
-                }
-            }
-        }
-        tables.insert(tag);
-    }
-
-    Ok(Woff2Inspection {
-        sfnt_size: sfnt.len(),
-        tables,
-        name_ids,
-        layout_features,
-    })
 }

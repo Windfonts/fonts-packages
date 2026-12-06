@@ -1,6 +1,6 @@
-use std::net::SocketAddr;
 use std::process::ExitCode;
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::net::TcpListener;
 use tracing::{info, warn};
 use tracing_subscriber::EnvFilter;
@@ -8,7 +8,7 @@ use windfonts_subsetd::auth::IpRateLimiter;
 use windfonts_subsetd::cache::TwoTierCache;
 use windfonts_subsetd::config::{load_catalog, ServerConfig};
 use windfonts_subsetd::metrics::Metrics;
-use windfonts_subsetd::routes::{build_router, AppState};
+use windfonts_subsetd::routes::{build_router, serve_with_graceful_shutdown, AppState};
 use windfonts_subsetd::subsetter::FontEngine;
 
 #[tokio::main]
@@ -68,6 +68,8 @@ async fn main() -> ExitCode {
     let metrics = Arc::new(Metrics::new());
 
     let bind_addr = config.bind_addr;
+    let drain_timeout = Duration::from_secs(config.shutdown_timeout_secs);
+    let woff2_quality = config.woff2_quality;
     let state = AppState {
         config,
         engine: engine.clone(),
@@ -89,17 +91,11 @@ async fn main() -> ExitCode {
         addr = %bind_addr,
         catalog_fonts = engine.catalog_count(),
         preprocessed_fonts = engine.preprocessed_count(),
+        woff2_quality = woff2_quality,
         "windfonts-subsetd listening"
     );
 
-    let serve_res = axum::serve(
-        listener,
-        app.into_make_service_with_connect_info::<SocketAddr>(),
-    )
-    .with_graceful_shutdown(shutdown_signal())
-    .await;
-
-    if let Err(err) = serve_res {
+    if let Err(err) = serve_with_graceful_shutdown(listener, app, shutdown_signal(), drain_timeout).await {
         eprintln!("server error: {err}");
         return ExitCode::from(1);
     }
@@ -115,8 +111,11 @@ async fn shutdown_signal() {
     #[cfg(unix)]
     let terminate = async {
         use tokio::signal::unix::{signal, SignalKind};
-        if let Ok(mut sigterm) = signal(SignalKind::terminate()) {
-            sigterm.recv().await;
+        match signal(SignalKind::terminate()) {
+            Ok(mut sigterm) => {
+                sigterm.recv().await;
+            }
+            Err(_) => std::future::pending::<()>().await,
         }
     };
 

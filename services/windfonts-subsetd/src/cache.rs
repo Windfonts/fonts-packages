@@ -1,25 +1,34 @@
+use crate::disk_cache::DiskStore;
 use bytes::Bytes;
 use parking_lot::Mutex;
 use std::collections::{BTreeMap, HashMap};
-use std::fs;
 use std::future::Future;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use tokio::sync::Notify;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CacheHitKind {
-    Hit { coalesced: bool },
+    MemoryHit,
+    DiskHit,
+    CoalescedHit,
     Miss,
 }
 
 impl CacheHitKind {
     pub fn header_value(&self) -> &'static str {
         match self {
-            Self::Hit { .. } => "HIT",
+            Self::MemoryHit | Self::DiskHit | Self::CoalescedHit => "HIT",
             Self::Miss => "MISS",
         }
+    }
+
+    pub fn is_coalesced(&self) -> bool {
+        matches!(self, Self::CoalescedHit)
+    }
+
+    pub fn is_disk_hit(&self) -> bool {
+        matches!(self, Self::DiskHit)
     }
 }
 
@@ -87,120 +96,6 @@ impl LruMemStore {
     }
 }
 
-struct DiskEntry {
-    bytes: u64,
-    seq: u64,
-}
-
-struct DiskStore {
-    dir: PathBuf,
-    max_bytes: u64,
-    nonce: AtomicU64,
-    inner: Mutex<(HashMap<String, DiskEntry>, BTreeMap<u64, String>, u64, u64)>,
-}
-
-impl DiskStore {
-    fn new(dir: PathBuf, max_bytes: u64) -> Result<Self, String> {
-        fs::create_dir_all(&dir)
-            .map_err(|e| format!("failed to create disk cache dir '{}': {e}", dir.display()))?;
-        let mut entries = HashMap::new();
-        let mut order = BTreeMap::new();
-        let mut seq = 1u64;
-        let mut used = 0u64;
-        if let Ok(read_dir) = fs::read_dir(&dir) {
-            for item in read_dir.flatten() {
-                let path = item.path();
-                if path.extension().and_then(|s| s.to_str()) != Some("woff2") {
-                    continue;
-                }
-                let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
-                    continue;
-                };
-                if stem.len() == 64 && stem.bytes().all(|b| b.is_ascii_hexdigit()) {
-                    if let Ok(meta) = item.metadata() {
-                        let sz = meta.len();
-                        entries.insert(stem.to_string(), DiskEntry { bytes: sz, seq });
-                        order.insert(seq, stem.to_string());
-                        seq += 1;
-                        used += sz;
-                    }
-                }
-            }
-        }
-        let store = Self {
-            dir,
-            max_bytes,
-            nonce: AtomicU64::new(1),
-            inner: Mutex::new((entries, order, seq, used)),
-        };
-        store.enforce_quota();
-        Ok(store)
-    }
-
-    fn enforce_quota(&self) {
-        let mut guard = self.inner.lock();
-        while guard.3 > self.max_bytes && !guard.1.is_empty() {
-            let Some((_, oldest_key)) = guard.1.pop_first() else {
-                break;
-            };
-            if let Some(removed) = guard.0.remove(&oldest_key) {
-                guard.3 = guard.3.saturating_sub(removed.bytes);
-                let _ = fs::remove_file(self.dir.join(format!("{oldest_key}.woff2")));
-            }
-        }
-    }
-
-    fn read(&self, key: &str) -> Option<Bytes> {
-        let path = self.dir.join(format!("{key}.woff2"));
-        let raw = fs::read(&path).ok()?;
-        let mut guard = self.inner.lock();
-        let next_seq = guard.2;
-        if let Some(entry) = guard.0.get_mut(key) {
-            let old_seq = entry.seq;
-            entry.seq = next_seq;
-            guard.1.remove(&old_seq);
-            guard.1.insert(next_seq, key.to_string());
-            guard.2 = next_seq + 1;
-        }
-        Some(Bytes::from(raw))
-    }
-
-    fn write(&self, key: &str, data: &[u8]) {
-        let sz = data.len() as u64;
-        if self.max_bytes == 0 || sz > self.max_bytes {
-            return;
-        }
-        let id = self.nonce.fetch_add(1, Ordering::Relaxed);
-        let tmp_path = self.dir.join(format!("{key}.tmp.{id}"));
-        let dst_path = self.dir.join(format!("{key}.woff2"));
-        if fs::write(&tmp_path, data).is_err() {
-            let _ = fs::remove_file(&tmp_path);
-            return;
-        }
-        if fs::rename(&tmp_path, &dst_path).is_err() {
-            let _ = fs::remove_file(&tmp_path);
-            return;
-        }
-        {
-            let mut guard = self.inner.lock();
-            if let Some(old) = guard.0.remove(key) {
-                guard.1.remove(&old.seq);
-                guard.3 = guard.3.saturating_sub(old.bytes);
-            }
-            let seq = guard.2;
-            guard.2 += 1;
-            guard.3 += sz;
-            guard.1.insert(seq, key.to_string());
-            guard.0.insert(key.to_string(), DiskEntry { bytes: sz, seq });
-        }
-        self.enforce_quota();
-    }
-
-    fn used_bytes(&self) -> u64 {
-        self.inner.lock().3
-    }
-}
-
 struct InflightSlot {
     result: Mutex<Option<Result<Bytes, String>>>,
     notify: Notify,
@@ -253,6 +148,14 @@ impl TwoTierCache {
         (mem.entries.len(), mem.used_bytes, disk_bytes)
     }
 
+    pub fn disk_entries(&self) -> usize {
+        self.disk.as_ref().map(|d| d.entry_count()).unwrap_or(0)
+    }
+
+    pub fn disk_evictions_total(&self) -> u64 {
+        self.disk.as_ref().map(|d| d.evictions_total()).unwrap_or(0)
+    }
+
     pub async fn get_or_try_init<F, Fut>(
         &self,
         key: &str,
@@ -263,19 +166,19 @@ impl TwoTierCache {
         Fut: Future<Output = Result<Bytes, String>>,
     {
         if let Some(bytes) = self.mem.lock().get(key) {
-            return Ok((bytes, CacheHitKind::Hit { coalesced: false }));
+            return Ok((bytes, CacheHitKind::MemoryHit));
         }
         if let Some(ref disk) = self.disk {
             if let Some(bytes) = disk.read(key) {
                 self.mem.lock().insert(key.to_string(), bytes.clone());
-                return Ok((bytes, CacheHitKind::Hit { coalesced: false }));
+                return Ok((bytes, CacheHitKind::DiskHit));
             }
         }
 
         let (slot, is_leader) = {
             let mut inflight = self.inflight.lock();
             if let Some(bytes) = self.mem.lock().get(key) {
-                return Ok((bytes, CacheHitKind::Hit { coalesced: false }));
+                return Ok((bytes, CacheHitKind::MemoryHit));
             }
             if let Some(existing) = inflight.get(key) {
                 (existing.clone(), false)
@@ -294,7 +197,7 @@ impl TwoTierCache {
             tokio::pin!(notified);
             notified.as_mut().enable();
             if let Some(done) = slot.result.lock().clone() {
-                return done.map(|b| (b, CacheHitKind::Hit { coalesced: true }));
+                return done.map(|b| (b, CacheHitKind::CoalescedHit));
             }
             notified.await;
             let res = slot
@@ -302,7 +205,7 @@ impl TwoTierCache {
                 .lock()
                 .clone()
                 .unwrap_or_else(|| Err("single-flight result missing".to_string()));
-            return res.map(|b| (b, CacheHitKind::Hit { coalesced: true }));
+            return res.map(|b| (b, CacheHitKind::CoalescedHit));
         }
 
         let mut guard = InflightCleanup {

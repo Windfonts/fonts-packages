@@ -2,6 +2,8 @@ pub mod auth;
 pub mod cache;
 pub mod canonical;
 pub mod config;
+pub mod disk_cache;
+pub mod http_proto;
 pub mod metrics;
 pub mod routes;
 pub mod subsetter;
